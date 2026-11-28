@@ -18,7 +18,7 @@
 | `send_private_msg` / `send_group_msg` / `send_msg` | 文本与图片走 Markdown，语音/视频/文件走富媒体；带 `reply` 段时走被动回复，否则为主动消息 |
 | `delete_msg` | 撤回消息（QQ 官方限时约 2 分钟） |
 | `get_stranger_info` / `get_group_member_info` | 返回最后见到的昵称 / 群名片 / 角色快照 |
-| `get_group_info` / `get_group_list` | 从已见过的群生成，群名无法获取 |
+| `get_group_info` / `get_group_list` | 从已见过的群生成，群名无法获取；`get_group_info` 额外返回 `bot_role` / `allow_proactive_msg` / `recv_msg_setting`（`no_cache=true` 时强制刷新，接口非白名单时字段为空） |
 | `get_msg` | 从事件缓存重建原消息（保留期内有效，含机器人自己发的） |
 | `get_group_msg_history` | 群消息历史，按时间升序，`count` 默认 20 / 上限 100 |
 | `get_friend_list` / `get_group_member_list` | 官方无此接口，返回空数组 |

@@ -35,6 +35,8 @@ type lookupParams struct {
 	UserID    flexInt `json:"user_id"`
 	GroupID   flexInt `json:"group_id"`
 	MessageID flexInt `json:"message_id"`
+	// NoCache 与 ZeroBot 的 no_cache 参数对齐, 用于强制刷新 bot_state
+	NoCache bool `json:"no_cache"`
 }
 
 // maxHistoryCount get_group_msg_history 单次返回上限
@@ -183,21 +185,90 @@ func (c *BotContext) getGroupMemberInfo(p lookupParams) actionResponse {
 	})
 }
 
+// groupBotState 机器人在群里的状态(bot_state 接口)
+type groupBotState struct {
+	Role           string
+	AllowProactive bool
+	RecvMsgSetting string
+}
+
+func groupBotStateFromExtra(extra map[string]any) *groupBotState {
+	if extra == nil {
+		return nil
+	}
+	role := asString(extra["member_role"])
+	if role == "" {
+		return nil
+	}
+	allow, _ := extra["allow_proactive_msg"].(bool)
+	return &groupBotState{
+		Role:           role,
+		AllowProactive: allow,
+		RecvMsgSetting: asString(extra["recv_msg_setting"]),
+	}
+}
+
+// fetchGroupBotState 实时查询机器人群内状态
+// 注意: 该接口只对白名单机器人开放, 否则返回 11253
+func (c *BotContext) fetchGroupBotState(openid string) (*groupBotState, error) {
+	instance, ok := bot.Get(c.botID)
+	if !ok {
+		return nil, errors.New("机器人未运行")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), probeTimeout)
+	defer cancel()
+	state, err := instance.Client().BotState(ctx, openid)
+	if err != nil {
+		return nil, err
+	}
+	return &groupBotState{
+		Role:           state.MemberRole,
+		AllowProactive: state.AllowProactiveMsg,
+		RecvMsgSetting: state.RecvMsgSetting,
+	}, nil
+}
+
 func (c *BotContext) getGroupInfo(p lookupParams) actionResponse {
 	groupID := p.GroupID.Int64()
-	if _, _, err := c.ids.NumExtra(idmap.KindGroup, groupID); err != nil {
+
+	openid, extra, err := c.ids.NumExtra(idmap.KindGroup, groupID)
+	if err != nil {
 		// 也允许传填写过的真实群号
-		if _, berr := c.openIDByNumber(idmap.KindGroup, groupID, "group_id"); berr != nil {
+		openid, err = c.ids.OpenIDByNumber(idmap.KindGroup, groupID)
+		if err != nil {
 			return failResponse(1400, "未知的 group_id: "+itoa(groupID)+", 需要先收到该群的消息")
 		}
+		extra = nil
 	}
+
+	state := groupBotStateFromExtra(extra)
+	if state == nil || p.NoCache {
+		fetched, ferr := c.fetchGroupBotState(openid)
+		if ferr != nil {
+			c.logger.Debug("查询机器人群内状态失败", "bot", c.botID, "group", openid, "error", ferr)
+		} else {
+			state = fetched
+			c.ids.SetExtra(idmap.KindGroup, openid, map[string]any{
+				"allow_proactive_msg": fetched.AllowProactive,
+				"member_role":         fetched.Role,
+				"recv_msg_setting":    fetched.RecvMsgSetting,
+			})
+		}
+	}
+
 	// 官方没有群信息接口, 群名无法获取
-	return okResponse(map[string]any{
+	res := map[string]any{
 		"group_id":         groupID,
 		"group_name":       "",
 		"member_count":     0,
 		"max_member_count": 0,
-	})
+	}
+	if state != nil {
+		res["bot_role"] = state.Role
+		res["allow_proactive_msg"] = state.AllowProactive
+		res["recv_msg_setting"] = state.RecvMsgSetting
+	}
+	return okResponse(res)
 }
 
 func (c *BotContext) getGroupList() actionResponse {

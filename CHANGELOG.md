@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.5.5] - 2026-11-28
+
+### 新增
+
+- `get_group_info` 附带机器人群内状态：`bot_role`（`owner` / `admin` / `member`）、`allow_proactive_msg`、`recv_msg_setting`
+  - 无缓存或 `no_cache=true` 时调用 QQ `GET /v2/groups/{group_openid}/bot_state`，结果缓存进 `onebot_id_map.extra`
+  - 该接口仅对白名单机器人开放，查不到时只记 debug 日志，字段留空
+
 ## [0.5.4] - 2026-11-28
 
 ### 新增
