@@ -15,7 +15,7 @@
 | OneBot action | 说明 |
 | --- | --- |
 | `get_login_info` | 返回机器人自身 id（映射后的 int64）与名称 |
-| `send_private_msg` / `send_group_msg` / `send_msg` | 文本与图片走 Markdown，语音/视频/文件走富媒体；一律主动消息 |
+| `send_private_msg` / `send_group_msg` / `send_msg` | 文本与图片走 Markdown，语音/视频/文件走富媒体；带 `reply` 段时走被动回复，否则为主动消息 |
 | `delete_msg` | 撤回消息（QQ 官方限时约 2 分钟） |
 | `get_stranger_info` / `get_group_member_info` | 返回最后见到的昵称 / 群名片 / 角色快照 |
 | `get_group_info` / `get_group_list` | 从已见过的群生成，群名无法获取 |
@@ -50,6 +50,10 @@
 这张表在 PocketBase 后台可见，便于排查。
 
 > 已知限制：如果 QQ 实际已收到但 HTTP 响应超时，重发会导致重复消息，属 at-least-once，无法完全避免。
+
+**被动回复**：消息里带 `reply` 段时，服务端会取出该入站事件的 `msg_id`，作为 QQ 被动回复凭证
+（5 分钟内有效，每个 `msg_id` 最多 5 条），事件里带 `msg_idx` 时同时保留 `message_reference` 的引用展示。
+不带 `reply` 段仍是主动消息，QQ 可能直接拒绝（`40034105 主动消息失败, 无权限`）。
 
 **媒体转发**：消息段里的媒体支持四种来源——公网 URL（直接透传）、`base64://`、
 `file://`（服务端本机路径）、以及**内网 URL**（`10/8`、`172.16/12`、`192.168/16`、`127/8`、

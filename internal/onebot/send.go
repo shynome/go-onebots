@@ -322,20 +322,21 @@ func (c *BotContext) enqueueOutbound(scene, openid string, ob outbound) (*core.R
 		Keyboard: ob.keyboard,
 	}
 	if ob.replyTo != "" {
-		// OneBot message_id -> 入站事件里的 msg_idx, QQ 的 message_reference 用它
+		// OneBot message_id -> 入站事件的 msg_id(被动回复) 与 msg_idx(引用)
 		num, err := strconv.ParseInt(ob.replyTo, 10, 64)
 		if err != nil {
 			return nil, fmt.Errorf("引用回复的 message_id 不是数字: %s", ob.replyTo)
 		}
-		_, extra, err := c.ids.MessageExtra(num)
+		msgID, extra, err := c.ids.MessageExtra(num)
 		if err != nil {
 			return nil, fmt.Errorf("引用回复的消息不存在: %w", err)
 		}
-		refIdx, _ := extra["msg_idx"].(string)
-		if refIdx == "" {
-			return nil, fmt.Errorf("该消息没有引用信息(仅支持引用收到的消息)")
+		// message_map 里的 openid 就是 QQ 入站事件的 msg_id, 发送时带上它即被动回复
+		it.PassiveID = msgID
+		// msg_idx 只有部分事件场景才有, 拿不到就只做被动回复、不引用
+		if refIdx, _ := extra["msg_idx"].(string); refIdx != "" {
+			it.ReplyTo = refIdx
 		}
-		it.ReplyTo = refIdx
 	}
 	if len(ob.segments) > 0 {
 		if data, err := json.Marshal(ob.segments); err == nil {
@@ -441,6 +442,11 @@ func (c *BotContext) deliverOnce(ctx context.Context, b *bot.Bot, rec *core.Reco
 	// 引用回复: QQ 用 message_reference 表示引用, 与被动回复的 msg_id 是两回事
 	if ref := rec.GetString("reply_to"); ref != "" {
 		req.MessageReference = &qqbot.MessageReference{MessageID: ref}
+	}
+	// 被动回复: 带上入站事件的 msg_id, 否则 QQ 会按主动消息处理(可能无权限)
+	if passiveID := rec.GetString("passive_id"); passiveID != "" {
+		req.MsgID = passiveID
+		req.MsgSeq = 1
 	}
 	// 内嵌键盘: 与 markdown 一起发送, 用户端会在消息底部挂按钮
 	if kb := outboxKeyboard(rec); len(kb) > 0 {
