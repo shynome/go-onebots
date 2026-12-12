@@ -39,6 +39,14 @@ type lookupParams struct {
 	NoCache bool `json:"no_cache"`
 }
 
+// remarkParams set_friend_remark / set_group_remark 的入参
+// remark 为空串表示清除备注
+type remarkParams struct {
+	UserID  flexInt `json:"user_id"`
+	GroupID flexInt `json:"group_id"`
+	Remark  string  `json:"remark"`
+}
+
 // maxHistoryCount 历史消息接口单次返回上限
 const maxHistoryCount = 100
 
@@ -58,10 +66,10 @@ func asString(v any) string {
 
 // userProfile 从 idmap.extra 读取最后见到的用户资料
 // QQ 官方没有成员信息接口, 只能返回消息里带过的快照
-func (c *BotContext) userProfile(kind idmap.Kind, num int64) (nickname, card, role string) {
+func (c *BotContext) userProfile(kind idmap.Kind, num int64) (nickname, card, role, remark string) {
 	_, extra, err := c.ids.NumExtra(kind, num)
 	if err != nil {
-		return "用户" + itoa(num), "", "member"
+		return "用户" + itoa(num), "", "member", ""
 	}
 
 	nickname = asString(extra["nickname"])
@@ -73,7 +81,8 @@ func (c *BotContext) userProfile(kind idmap.Kind, num int64) (nickname, card, ro
 	if role == "" {
 		role = "member"
 	}
-	return nickname, card, role
+	remark = asString(extra["remark"])
+	return nickname, card, role, remark
 }
 
 // messageView 把记录的事件转成 OneBot get_msg 风格的对象
@@ -181,10 +190,11 @@ func messageViews(data [][]byte) []map[string]any {
 
 func (c *BotContext) getStrangerInfo(p lookupParams) actionResponse {
 	userID := p.UserID.Int64()
-	nickname, _, _ := c.userProfile(idmap.KindUser, userID)
+	nickname, _, _, remark := c.userProfile(idmap.KindUser, userID)
 	return okResponse(map[string]any{
 		"user_id":  userID,
 		"nickname": nickname,
+		"remark":   remark,
 		"sex":      "unknown",
 		"age":      0,
 	})
@@ -192,7 +202,7 @@ func (c *BotContext) getStrangerInfo(p lookupParams) actionResponse {
 
 func (c *BotContext) getGroupMemberInfo(p lookupParams) actionResponse {
 	userID := p.UserID.Int64()
-	nickname, card, role := c.userProfile(idmap.KindUser, userID)
+	nickname, card, role, _ := c.userProfile(idmap.KindUser, userID)
 	return okResponse(map[string]any{
 		"group_id":       p.GroupID.Int64(),
 		"user_id":        userID,
@@ -338,10 +348,43 @@ func (c *BotContext) getFriendList() actionResponse {
 		list = append(list, map[string]any{
 			"user_id":  uid,
 			"nickname": nickname,
-			"remark":   "",
+			"remark":   asString(peer.Extra["remark"]),
 		})
 	}
 	return okResponse(list)
+}
+
+// openIDByAnyNumber 先用映射号反查, 再退回管理员在记录上填写的真实号码
+func (c *BotContext) openIDByAnyNumber(kind idmap.Kind, number int64) (string, error) {
+	if openid, _, err := c.ids.NumExtra(kind, number); err == nil {
+		return openid, nil
+	}
+	return c.ids.OpenIDByNumber(kind, number)
+}
+
+func (c *BotContext) setFriendRemark(p remarkParams) actionResponse {
+	return c.setRemark(idmap.KindUser, p.UserID, "user_id", p.Remark)
+}
+
+func (c *BotContext) setGroupRemark(p remarkParams) actionResponse {
+	return c.setRemark(idmap.KindGroup, p.GroupID, "group_id", p.Remark)
+}
+
+// setRemark 写入本地备注, remark 为空串表示清除
+// QQ 官方没有备注接口, 这里存在 idmap.extra 里, 只是本实现的数据, 不会同步到 QQ
+func (c *BotContext) setRemark(kind idmap.Kind, num flexInt, label, remark string) actionResponse {
+	if num.Int64() == 0 {
+		return failResponse(1400, label+" 不能为空")
+	}
+	openid, err := c.openIDByAnyNumber(kind, num.Int64())
+	if err != nil {
+		return failResponse(1400, "未知的 "+label+": "+itoa(num.Int64())+
+			", 需要先收到该对象的消息, 或在 onebot_id_map 里给它填上对应号码")
+	}
+	if err := c.ids.SetExtraExact(kind, openid, map[string]any{"remark": remark}); err != nil {
+		return failResponse(1200, "写入备注失败: "+err.Error())
+	}
+	return okResponse(nil)
 }
 
 // getGroupMemberList 用事件缓存里见过的群成员生成成员列表

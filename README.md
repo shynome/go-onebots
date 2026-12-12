@@ -17,11 +17,12 @@
 | `get_login_info` | 返回机器人自身 id（映射后的 int64）与名称 |
 | `send_private_msg` / `send_group_msg` / `send_msg` | 文本与图片走 Markdown，语音/视频/文件走富媒体；带 `reply` 段时走被动回复，否则为主动消息 |
 | `delete_msg` | 撤回消息（QQ 官方限时约 2 分钟） |
-| `get_stranger_info` / `get_group_member_info` | 返回最后见到的昵称 / 群名片 / 角色快照 |
+| `get_stranger_info` / `get_group_member_info` | 返回最后见到的昵称 / 群名片 / 角色快照；`get_stranger_info` 额外返回本地备注 `remark` |
 | `get_group_info` / `get_group_list` | 从已见过的群生成，群名无法获取；`get_group_info` 额外返回 `bot_role` / `allow_proactive_msg` / `recv_msg_setting`（`no_cache=true` 时强制刷新，接口非白名单时字段为空） |
 | `get_msg` | 从事件缓存重建原消息（保留期内有效，含机器人自己发的） |
 | `get_group_msg_history` / `get_friend_msg_history` | 群 / 私聊消息历史，按时间升序，`count` 默认 20 / 上限 100 |
-| `get_friend_list` / `get_group_member_list` | 官方无此接口，用事件缓存里见过的好友 / 群成员生成，不完整 |
+| `get_friend_list` / `get_group_member_list` | 官方无此接口，用事件缓存里见过的好友 / 群成员生成，不完整；`remark` 是本实现的本地备注 |
+| `set_friend_remark` / `set_group_remark` | 非标准扩展（与 NapCat / go-cqhttp 同名），写本地备注；`remark` 传空串表示清除。备注只存在 `onebot_id_map.extra` 里，**不会同步到 QQ**，换协议端或换 bot 不互通 |
 | `get_status` / `get_version_info` | 本地返回 |
 
 **事件**：`C2C_MESSAGE_CREATE` → 私聊消息；`GROUP_AT_MESSAGE_CREATE` → 群 @ 消息；
@@ -35,6 +36,9 @@
 
 消息作者带 `union_openid` 时（仅特殊应用绑定后返回）会写入 `onebot_id_map.union_openid`，
 可在后台按该列检索；它不参与 `openid -> num` 映射，也不影响 OneBot 的 `user_id`。
+
+**本地备注**：`extra.remark` 只能通过 `set_friend_remark` / `set_group_remark` 写入，
+或直接在后台改 `onebot_id_map` 记录的 `extra` 字段。QQ 侧没有备注数据，两者不互通。
 
 **消息缓存**：所有入站的聊天消息都会写进 `onebot_events`。客户端掉线期间到达的消息会在
 重连后自动补发（保留 30 分钟 / 最多 2000 条），服务重启也会从库里恢复未投递事件。

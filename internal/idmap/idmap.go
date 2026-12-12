@@ -180,13 +180,37 @@ func (m *Map) SetExtra(kind Kind, openid string, extra map[string]any) {
 		return
 	}
 
+	merged := make(map[string]any, len(extra))
+	for k, v := range extra {
+		if s, ok := v.(string); ok && s == "" {
+			continue
+		}
+		merged[k] = v
+	}
+	if len(merged) == 0 {
+		return
+	}
+	_ = m.mergeExtra(kind, openid, merged)
+}
+
+// SetExtraExact 合并写入附加信息, 允许写空字符串
+// 用于用户显式设置的字段(如备注), 空串代表清除, 与 SetExtra 的跳过空串不同
+func (m *Map) SetExtraExact(kind Kind, openid string, extra map[string]any) error {
+	if openid == "" || extra == nil {
+		return fmt.Errorf("openid 或 extra 为空")
+	}
+	return m.mergeExtra(kind, openid, extra)
+}
+
+// mergeExtra 把 extra 合并进记录的 extra 字段并持久化
+func (m *Map) mergeExtra(kind Kind, openid string, extra map[string]any) error {
 	rec, err := m.app.FindFirstRecordByFilter(
 		db.TableIDMap,
 		"bot = {:bot} && kind = {:kind} && openid = {:openid}",
 		dbx.Params{"bot": m.botID, "kind": string(kind), "openid": openid},
 	)
 	if err != nil {
-		return
+		return err
 	}
 
 	var current map[string]any
@@ -194,38 +218,33 @@ func (m *Map) SetExtra(kind Kind, openid string, extra map[string]any) {
 	if current == nil {
 		current = map[string]any{}
 	}
-
-	changed := false
 	for k, v := range extra {
-		if s, ok := v.(string); ok && s == "" {
-			continue
-		}
 		current[k] = v
-		changed = true
-	}
-	if !changed {
-		return
 	}
 
 	raw, err := json.Marshal(current)
 	if err != nil {
-		return
+		return err
 	}
 	s := string(raw)
 
 	key := openidKey{kind, openid}
 	m.mu.Lock()
-	if m.extra[key] == s {
-		m.mu.Unlock()
-		return
+	unchanged := m.extra[key] == s
+	if !unchanged {
+		m.extra[key] = s
 	}
-	m.extra[key] = s
 	m.mu.Unlock()
+	if unchanged {
+		return nil
+	}
 
 	rec.Set("extra", current)
 	if err := m.app.Save(rec); err != nil {
 		m.forgetExtra(key)
+		return err
 	}
+	return nil
 }
 
 func (m *Map) forgetExtra(key openidKey) {

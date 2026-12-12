@@ -598,6 +598,17 @@ func (c *BotContext) handleAction(ctx context.Context, action string, raw json.R
 		}
 	case "get_friend_list":
 		return c.getFriendList()
+	case "set_friend_remark", "set_group_remark":
+		var p remarkParams
+		if len(raw) > 0 {
+			if err := json.Unmarshal(raw, &p); err != nil {
+				return failResponse(1400, "参数解析失败: "+err.Error())
+			}
+		}
+		if action == "set_friend_remark" {
+			return c.setFriendRemark(p)
+		}
+		return c.setGroupRemark(p)
 	default:
 		return failResponse(retcodeUnsupported, "该 action 在 QQ 官方 API 下不支持: "+action)
 	}

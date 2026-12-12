@@ -1,5 +1,12 @@
 # Changelog
 
+## [未发布]
+
+### 新增
+
+- `set_friend_remark` / `set_group_remark`：非标准扩展（与 NapCat / go-cqhttp 同名），把备注写进 `onebot_id_map.extra.remark`，`remark` 传空串表示清除
+- `get_friend_list` / `get_stranger_info` 返回 `remark`：本实现的本地备注，QQ 官方没有对应数据，不回写 QQ
+
 ## [0.6.0] - 2026-12-12
 
 ### 新增
