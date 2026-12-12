@@ -399,8 +399,15 @@ func (m *Map) Fallback(groupOpenID string) (groupNumber int64, fallbackID string
 	return groupNumber, fallbackID, groupNumber > 0 && fallbackID != ""
 }
 
-// ListNums 列出某类型的全部 num(用于 get_group_list)
-func (m *Map) ListNums(kind Kind) ([]int64, error) {
+// Peer 一条 id 映射记录
+type Peer struct {
+	Num    int64
+	OpenID string
+	Extra  map[string]any
+}
+
+// List 列出某类映射的全部记录(含 extra), 用于从缓存生成好友/成员列表
+func (m *Map) List(kind Kind) ([]Peer, error) {
 	recs, err := m.app.FindRecordsByFilter(
 		db.TableIDMap,
 		"bot = {:bot} && kind = {:kind}",
@@ -411,9 +418,29 @@ func (m *Map) ListNums(kind Kind) ([]int64, error) {
 		return nil, err
 	}
 
-	nums := make([]int64, 0, len(recs))
+	peers := make([]Peer, 0, len(recs))
 	for _, rec := range recs {
-		nums = append(nums, int64(rec.GetFloat("num")))
+		var extra map[string]any
+		_ = rec.UnmarshalJSONField("extra", &extra)
+		peers = append(peers, Peer{
+			Num:    int64(rec.GetFloat("num")),
+			OpenID: rec.GetString("openid"),
+			Extra:  extra,
+		})
+	}
+	return peers, nil
+}
+
+// ListNums 列出某类型的全部 num(用于 get_group_list)
+func (m *Map) ListNums(kind Kind) ([]int64, error) {
+	peers, err := m.List(kind)
+	if err != nil {
+		return nil, err
+	}
+
+	nums := make([]int64, 0, len(peers))
+	for _, peer := range peers {
+		nums = append(nums, peer.Num)
 	}
 	return nums, nil
 }

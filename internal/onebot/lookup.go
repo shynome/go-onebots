@@ -39,11 +39,12 @@ type lookupParams struct {
 	NoCache bool `json:"no_cache"`
 }
 
-// maxHistoryCount get_group_msg_history 单次返回上限
+// maxHistoryCount 历史消息接口单次返回上限
 const maxHistoryCount = 100
 
-// msgParams get_msg / get_group_msg_history 的入参
+// msgParams get_msg / get_group_msg_history / get_friend_msg_history 的入参
 type msgParams struct {
+	UserID     flexInt `json:"user_id"`
 	MessageID  flexInt `json:"message_id"`
 	GroupID    flexInt `json:"group_id"`
 	MessageSeq flexInt `json:"message_seq"`
@@ -136,26 +137,46 @@ func (c *BotContext) getGroupMsgHistory(p msgParams) actionResponse {
 		return failResponse(1400, "group_id 不能为空")
 	}
 
-	count := int(p.Count.Int64())
+	data, err := c.log.GroupHistory(groupID, p.MessageSeq.Int64(), historyCount(p.Count))
+	if err != nil {
+		return failResponse(1200, "查询群历史失败: "+err.Error())
+	}
+	return okResponse(map[string]any{"messages": messageViews(data)})
+}
+
+// getFriendMsgHistory 返回与某个用户的私聊历史, 按时间升序
+func (c *BotContext) getFriendMsgHistory(p msgParams) actionResponse {
+	userID := p.UserID.Int64()
+	if userID == 0 {
+		return failResponse(1400, "user_id 不能为空")
+	}
+
+	data, err := c.log.PrivateHistory(userID, p.MessageSeq.Int64(), historyCount(p.Count))
+	if err != nil {
+		return failResponse(1200, "查询私聊历史失败: "+err.Error())
+	}
+	return okResponse(map[string]any{"messages": messageViews(data)})
+}
+
+func historyCount(n flexInt) int {
+	count := int(n.Int64())
 	if count <= 0 {
 		count = 20
 	}
 	if count > maxHistoryCount {
 		count = maxHistoryCount
 	}
+	return count
+}
 
-	data, err := c.log.GroupHistory(groupID, p.MessageSeq.Int64(), count)
-	if err != nil {
-		return failResponse(1200, "查询群历史失败: "+err.Error())
-	}
-
+func messageViews(data [][]byte) []map[string]any {
 	msgs := make([]map[string]any, 0, len(data))
 	for _, d := range data {
 		if ev, ok := decodeMessage(d); ok {
 			msgs = append(msgs, messageView(ev))
 		}
 	}
-	return okResponse(map[string]any{"messages": msgs})
+	return msgs
 }
 
 func (c *BotContext) getStrangerInfo(p lookupParams) actionResponse {
@@ -288,6 +309,88 @@ func (c *BotContext) getGroupList() actionResponse {
 			}
 		}
 		list = append(list, map[string]any{"group_id": gid, "group_name": ""})
+	}
+	return okResponse(list)
+}
+
+// getFriendList 从 idmap 用户记录生成好友列表
+// QQ 官方没有好友列表接口, 只能返回"见过的好友": 收到过 FRIEND_ADD 或私聊过
+func (c *BotContext) getFriendList() actionResponse {
+	peers, err := c.ids.List(idmap.KindUser)
+	if err != nil {
+		return failResponse(1200, "读取好友列表失败: "+err.Error())
+	}
+
+	binds := c.numberBinds(idmap.KindUser)
+	list := make([]map[string]any, 0, len(peers))
+	for _, peer := range peers {
+		if asString(peer.Extra["friend"]) != "on" && asString(peer.Extra["scene"]) != "private" {
+			continue
+		}
+		uid := peer.Num
+		if qq, ok := binds[peer.OpenID]; ok {
+			uid = qq
+		}
+		nickname := asString(peer.Extra["nickname"])
+		if nickname == "" {
+			nickname = "用户" + itoa(uid)
+		}
+		list = append(list, map[string]any{
+			"user_id":  uid,
+			"nickname": nickname,
+			"remark":   "",
+		})
+	}
+	return okResponse(list)
+}
+
+// getGroupMemberList 用事件缓存里见过的群成员生成成员列表
+// QQ 官方没有成员列表接口, 从未发过言的成员查不到
+func (c *BotContext) getGroupMemberList(p lookupParams) actionResponse {
+	groupID := p.GroupID.Int64()
+	if groupID == 0 {
+		return failResponse(1400, "group_id 不能为空")
+	}
+
+	nums, err := c.log.GroupMemberIDs(groupID)
+	if err != nil {
+		return failResponse(1200, "查询群成员失败: "+err.Error())
+	}
+	peers, err := c.ids.List(idmap.KindUser)
+	if err != nil {
+		return failResponse(1200, "读取用户资料失败: "+err.Error())
+	}
+
+	byNum := make(map[int64]idmap.Peer, len(peers))
+	for _, peer := range peers {
+		byNum[peer.Num] = peer
+	}
+
+	list := make([]map[string]any, 0, len(nums))
+	for _, num := range nums {
+		var extra map[string]any
+		if peer, ok := byNum[num]; ok {
+			extra = peer.Extra
+		}
+		nickname := asString(extra["nickname"])
+		if nickname == "" {
+			nickname = "用户" + itoa(num)
+		}
+		role := asString(extra["role"])
+		if role == "" {
+			role = "member"
+		}
+		list = append(list, map[string]any{
+			"group_id":       groupID,
+			"user_id":        num,
+			"nickname":       nickname,
+			"card":           asString(extra["card"]),
+			"role":           role,
+			"sex":            "unknown",
+			"age":            0,
+			"join_time":      0,
+			"last_sent_time": 0,
+		})
 	}
 	return okResponse(list)
 }

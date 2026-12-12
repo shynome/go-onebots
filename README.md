@@ -20,8 +20,8 @@
 | `get_stranger_info` / `get_group_member_info` | 返回最后见到的昵称 / 群名片 / 角色快照 |
 | `get_group_info` / `get_group_list` | 从已见过的群生成，群名无法获取；`get_group_info` 额外返回 `bot_role` / `allow_proactive_msg` / `recv_msg_setting`（`no_cache=true` 时强制刷新，接口非白名单时字段为空） |
 | `get_msg` | 从事件缓存重建原消息（保留期内有效，含机器人自己发的） |
-| `get_group_msg_history` | 群消息历史，按时间升序，`count` 默认 20 / 上限 100 |
-| `get_friend_list` / `get_group_member_list` | 官方无此接口，返回空数组 |
+| `get_group_msg_history` / `get_friend_msg_history` | 群 / 私聊消息历史，按时间升序，`count` 默认 20 / 上限 100 |
+| `get_friend_list` / `get_group_member_list` | 官方无此接口，用事件缓存里见过的好友 / 群成员生成，不完整 |
 | `get_status` / `get_version_info` | 本地返回 |
 
 **事件**：`C2C_MESSAGE_CREATE` → 私聊消息；`GROUP_AT_MESSAGE_CREATE` → 群 @ 消息；
@@ -40,7 +40,8 @@
 
 **历史清理**：`onebot_events` 按 PocketBase 的 `Settings → Logs → Max days` 定期清理
 （每天 03:30），中转媒体 `onebot_media` 也按同一保留天数清理，无需单独配置。
-`get_msg` 与 `get_group_msg_history` 都基于这份缓存，超出保留期的消息查不到。
+`get_msg`、`get_group_msg_history`、`get_friend_msg_history` 与好友 / 群成员列表都基于这份缓存，
+超出保留期的消息查不到；好友与成员只能覆盖机器人收到过消息（或好友事件）的用户，不是全量。
 
 **发送可靠性**：每条发出的消息先写入 `onebot_outbox`（`pending`），发送成功转 `sent`
 并回填 QQ 消息 id。网络错误 / 429 / 5xx 会退避重试（1s、2s，共 3 次尝试），

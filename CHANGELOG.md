@@ -1,5 +1,15 @@
 # Changelog
 
+## [Unreleased]
+
+### 新增
+
+- `get_friend_msg_history`：私聊消息历史，与群历史对称（按 time 升序，`count` 默认 20 / 上限 100）
+- `get_friend_list` / `get_group_member_list` 改为从缓存生成：
+  - 好友列表取 `onebot_id_map` 中收到过 `FRIEND_ADD` 或私聊过的用户
+  - 群成员列表取事件日志里在该群发过言的成员，资料来自 `onebot_id_map.extra`
+- `onebot_events` 增加 `(bot, group_id, seq)` / `(bot, user_id, seq)` 索引，历史与成员查询不再全表扫描
+
 ## [0.5.5] - 2026-11-28
 
 ### 新增

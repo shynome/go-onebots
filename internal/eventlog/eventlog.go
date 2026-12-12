@@ -137,14 +137,32 @@ func (l *Log) MessageByID(messageID int64) ([]byte, error) {
 // GroupHistory 取群消息历史, before > 0 时只取 message_id 比它更旧的部分
 // 返回按 seq 升序(从旧到新), 符合 get_group_msg_history 的约定
 func (l *Log) GroupHistory(groupID int64, before int64, limit int) ([][]byte, error) {
-	filter := "bot = {:bot} && message_type = 'group' && group_id = {:gid}"
-	params := dbx.Params{"bot": l.botID, "gid": groupID}
+	filter := "message_type = 'group' && group_id = {:gid}"
+	params := dbx.Params{"gid": groupID}
 	if before > 0 {
 		filter += " && message_id < {:before}"
 		params["before"] = before
 	}
+	return l.history(filter, params, limit)
+}
 
-	recs, err := l.app.FindRecordsByFilter(db.TableEvents, filter, "-seq", limit, 0, params)
+// PrivateHistory 取与某个用户的私聊历史, 返回顺序与 GroupHistory 一致
+// user_id 优先存真实 QQ 号, 与事件里的 user_id 口径相同
+func (l *Log) PrivateHistory(userID int64, before int64, limit int) ([][]byte, error) {
+	filter := "message_type = 'private' && user_id = {:uid}"
+	params := dbx.Params{"uid": userID}
+	if before > 0 {
+		filter += " && message_id < {:before}"
+		params["before"] = before
+	}
+	return l.history(filter, params, limit)
+}
+
+func (l *Log) history(filter string, params dbx.Params, limit int) ([][]byte, error) {
+	params["bot"] = l.botID
+	recs, err := l.app.FindRecordsByFilter(db.TableEvents,
+		"bot = {:bot} && "+filter, "-seq", limit, 0, params,
+	)
 	if err != nil {
 		return nil, err
 	}
@@ -156,6 +174,28 @@ func (l *Log) GroupHistory(groupID int64, before int64, limit int) ([][]byte, er
 		}
 	}
 	return msgs, nil
+}
+
+// GroupMemberIDs 取某群在事件日志里出现过的成员 user_id(去重)
+// 只能覆盖机器人实际见过的成员, 从未发过言的成员查不到
+func (l *Log) GroupMemberIDs(groupID int64) ([]int64, error) {
+	var rows []struct {
+		UserID int64 `db:"user_id"`
+	}
+	err := l.app.DB().NewQuery(
+		"SELECT DISTINCT user_id FROM " + db.TableEvents +
+			" WHERE bot = {:bot} AND message_type = 'group' AND group_id = {:gid} AND user_id > 0" +
+			" ORDER BY user_id",
+	).Bind(dbx.Params{"bot": l.botID, "gid": groupID}).All(&rows)
+	if err != nil {
+		return nil, err
+	}
+
+	ids := make([]int64, 0, len(rows))
+	for _, row := range rows {
+		ids = append(ids, row.UserID)
+	}
+	return ids, nil
 }
 
 // MarkDelivered 批量标记已投递

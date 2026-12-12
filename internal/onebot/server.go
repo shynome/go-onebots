@@ -560,7 +560,7 @@ func (c *BotContext) handleAction(ctx context.Context, action string, raw json.R
 			}
 		}
 		return c.sendMessage(ctx, b, action, p)
-	case "get_stranger_info", "get_group_member_info", "get_group_info", "delete_msg":
+	case "get_stranger_info", "get_group_member_info", "get_group_info", "get_group_member_list", "delete_msg":
 		var p lookupParams
 		if len(raw) > 0 {
 			if err := json.Unmarshal(raw, &p); err != nil {
@@ -574,25 +574,30 @@ func (c *BotContext) handleAction(ctx context.Context, action string, raw json.R
 			return c.getGroupMemberInfo(p)
 		case "get_group_info":
 			return c.getGroupInfo(p)
+		case "get_group_member_list":
+			return c.getGroupMemberList(p)
 		default:
 			return c.deleteMsg(ctx, b, p)
 		}
 	case "get_group_list":
 		return c.getGroupList()
-	case "get_msg", "get_group_msg_history":
+	case "get_msg", "get_group_msg_history", "get_friend_msg_history":
 		var p msgParams
 		if len(raw) > 0 {
 			if err := json.Unmarshal(raw, &p); err != nil {
 				return failResponse(1400, "参数解析失败: "+err.Error())
 			}
 		}
-		if action == "get_msg" {
+		switch action {
+		case "get_msg":
 			return c.getMsg(p)
+		case "get_group_msg_history":
+			return c.getGroupMsgHistory(p)
+		default:
+			return c.getFriendMsgHistory(p)
 		}
-		return c.getGroupMsgHistory(p)
-	case "get_friend_list", "get_group_member_list":
-		// 官方没有对应接口, 返回空数组避免插件报错
-		return okResponse([]any{})
+	case "get_friend_list":
+		return c.getFriendList()
 	default:
 		return failResponse(retcodeUnsupported, "该 action 在 QQ 官方 API 下不支持: "+action)
 	}
