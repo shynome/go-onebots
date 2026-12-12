@@ -316,6 +316,9 @@ func (c *BotContext) handleC2C(data json.RawMessage) {
 		"avatar":   msg.Author.Avatar,
 		"scene":    "private",
 	})
+	if err := c.ids.SetUnionOpenID(idmap.KindUser, openid, msg.Author.UnionOpenID); err != nil {
+		c.logger.Warn("记录 union_openid 失败", "bot", c.botID, "openid", openid, "error", err)
+	}
 
 	c.broadcast(wsEvent{
 		Time:        eventTime(msg.Timestamp),
@@ -393,6 +396,9 @@ func (c *BotContext) handleGroup(data json.RawMessage, atEvent bool) {
 		"avatar":   msg.Author.Avatar,
 		"group":    msg.GroupOpenID,
 	})
+	if err := c.ids.SetUnionOpenID(idmap.KindUser, openid, msg.Author.UnionOpenID); err != nil {
+		c.logger.Warn("记录 union_openid 失败", "bot", c.botID, "openid", openid, "error", err)
+	}
 	segments := c.buildGroupSegments(msg, selfNum, atEvent)
 
 	c.broadcast(wsEvent{

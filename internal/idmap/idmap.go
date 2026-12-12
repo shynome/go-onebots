@@ -234,6 +234,29 @@ func (m *Map) forgetExtra(key openidKey) {
 	delete(m.extra, key)
 }
 
+// SetUnionOpenID 记录 QQ union_openid(跨应用关联标识)
+// 官方只在特殊应用绑定后返回, 空值不覆盖已有值
+func (m *Map) SetUnionOpenID(kind Kind, openid, unionOpenID string) error {
+	if openid == "" || unionOpenID == "" {
+		return nil
+	}
+
+	rec, err := m.app.FindFirstRecordByFilter(
+		db.TableIDMap,
+		"bot = {:bot} && kind = {:kind} && openid = {:openid}",
+		dbx.Params{"bot": m.botID, "kind": string(kind), "openid": openid},
+	)
+	if err != nil {
+		return err
+	}
+	if rec.GetString("union_openid") == unionOpenID {
+		return nil
+	}
+
+	rec.Set("union_openid", unionOpenID)
+	return m.app.Save(rec)
+}
+
 // Num 获取 openid 对应的 int64, 不存在则分配并持久化
 func (m *Map) Num(kind Kind, openid string) (int64, error) {
 	return m.NumWithExtra(kind, openid, nil)

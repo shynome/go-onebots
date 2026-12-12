@@ -33,6 +33,9 @@
 `onebot_id_map` 里的状态快照（`extra.state` / `extra.proactive` / `extra.friend`），
 不推给 OneBot 客户端。
 
+消息作者带 `union_openid` 时（仅特殊应用绑定后返回）会写入 `onebot_id_map.union_openid`，
+可在后台按该列检索；它不参与 `openid -> num` 映射，也不影响 OneBot 的 `user_id`。
+
 **消息缓存**：所有入站的聊天消息都会写进 `onebot_events`。客户端掉线期间到达的消息会在
 重连后自动补发（保留 30 分钟 / 最多 2000 条），服务重启也会从库里恢复未投递事件。
 补发的事件与实时事件内容一致，插件按正常消息处理即可；未投递事件可以在后台按
