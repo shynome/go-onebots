@@ -2,7 +2,6 @@ package onebot
 
 import (
 	"context"
-	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -298,6 +297,10 @@ func (c *BotContext) sendOutbounds(ctx context.Context, b *bot.Bot, scene, openi
 	var last qqbot.SendResult
 
 	for i := range out {
+		// 先把媒体转存到 onebot_media, 队列里只留 media:// 引用
+		if err := c.prepareOutbound(ctx, &out[i]); err != nil {
+			return last, err
+		}
 		rec, err := c.enqueueOutbound(scene, openid, out[i])
 		if err != nil {
 			return last, fmt.Errorf("写入发送队列失败: %w", err)
@@ -423,7 +426,8 @@ func (c *BotContext) deliverOnce(ctx context.Context, b *bot.Bot, rec *core.Reco
 		if err != nil {
 			return qqbot.SendResult{}, err
 		}
-		if m.url == "" {
+		if m.url == "" && mediaRefID(m.file) == "" {
+			// 旧队列记录才缓存解析结果; media:// 引用每次发送现取预签名链接
 			if serr := c.outbox.SetMediaURL(rec, fileURL); serr != nil {
 				c.logger.Debug("缓存媒体 URL 失败", "bot", c.botID, "outbox", rec.Id, "error", serr)
 			}
@@ -589,12 +593,21 @@ func (c *BotContext) sendQQMessage(ctx context.Context, b *bot.Bot, scene, openi
 }
 
 // resolveMediaURL 把消息段里的媒体来源转成 QQ 可访问的 URL
-// 公网 URL 直接透传, base64 / 本地文件 / 内网 URL 存进 PocketBase 后返回预签名链接
+// media:// 引用按记录 id 现取预签名链接; 公网 URL 直接透传;
+// base64 / 本地文件 / 内网 URL 是旧队列记录才会遇到的兜底路径, 存进 PocketBase 后返回链接
 func (c *BotContext) resolveMediaURL(ctx context.Context, m mediaItem) (string, error) {
 	if m.url != "" {
 		return m.url, nil
 	}
 	file := m.file
+
+	if id := mediaRefID(file); id != "" {
+		ref, err := media.New(c.mgr.app).Resolve(id)
+		if err != nil {
+			return "", err
+		}
+		return ref.URL, nil
+	}
 
 	switch {
 	case strings.HasPrefix(file, "http://"), strings.HasPrefix(file, "https://"):
@@ -604,24 +617,23 @@ func (c *BotContext) resolveMediaURL(ctx context.Context, m mediaItem) (string, 
 		return file, nil
 
 	case strings.HasPrefix(file, "base64://"):
-		raw, err := base64.StdEncoding.DecodeString(strings.TrimPrefix(file, "base64://"))
-		if err != nil {
-			return "", fmt.Errorf("base64 解码失败: %w", err)
-		}
-		name := "media" + extensionOf(raw)
-		url, err := media.New(c.mgr.app).SaveBytes(c.botID, m.kind, name, raw)
+		data, err := c.loadMediaData(ctx, file)
 		if err != nil {
 			return "", err
 		}
-		return url, verifyMediaURL(ctx, url)
+		saved, err := media.New(c.mgr.app).SaveBytes(c.botID, m.kind, "media"+extensionOf(data), data)
+		if err != nil {
+			return "", err
+		}
+		return saved.URL, verifyMediaURL(ctx, saved.URL)
 
 	default:
 		localPath := strings.TrimPrefix(file, "file://")
-		url, err := media.New(c.mgr.app).SavePath(c.botID, m.kind, localPath)
+		saved, err := media.New(c.mgr.app).SavePath(c.botID, m.kind, localPath)
 		if err != nil {
 			return "", fmt.Errorf("保存本地媒体失败(仅支持服务本机路径): %w", err)
 		}
-		return url, verifyMediaURL(ctx, url)
+		return saved.URL, verifyMediaURL(ctx, saved.URL)
 	}
 }
 
@@ -686,11 +698,11 @@ func (c *BotContext) mirrorRemoteMedia(ctx context.Context, rawURL, kind string)
 	}
 
 	name := "media" + extensionOf(data)
-	link, err := media.New(c.mgr.app).SaveBytes(c.botID, kind, name, data)
+	saved, err := media.New(c.mgr.app).SaveBytes(c.botID, kind, name, data)
 	if err != nil {
 		return "", err
 	}
-	return link, verifyMediaURL(ctx, link)
+	return saved.URL, verifyMediaURL(ctx, saved.URL)
 }
 
 // extensionOf 根据文件头推断扩展名, PocketBase 会用文件名后缀判断 MIME

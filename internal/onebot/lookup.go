@@ -8,6 +8,7 @@ import (
 	"github.com/shynome/go-onebots/internal/bot"
 	"github.com/shynome/go-onebots/internal/eventlog"
 	"github.com/shynome/go-onebots/internal/idmap"
+	"github.com/shynome/go-onebots/internal/media"
 )
 
 // numberBinds 返回 openid -> 真实号码(群号 / QQ 号) 的对应关系
@@ -136,7 +137,25 @@ func (c *BotContext) getMsg(p msgParams) actionResponse {
 	if !ok {
 		return failResponse(1200, "解析消息失败")
 	}
+	c.resolveEventMedia(&ev)
 	return okResponse(messageView(ev))
+}
+
+// resolveEventMedia 把历史消息里的 media:// 引用换成新的中转媒体链接
+// 预签名链接有有效期, 所以每次读取时重新生成
+func (c *BotContext) resolveEventMedia(ev *wsEvent) {
+	var store *media.Store
+	resolveMediaRefs(ev.Message, func(id string) (string, error) {
+		if store == nil {
+			store = media.New(c.mgr.app)
+		}
+		m, err := store.Resolve(id)
+		if err != nil {
+			c.logger.Debug("历史消息引用的中转媒体已不存在", "bot", c.botID, "media", id, "error", err)
+			return "", err
+		}
+		return m.URL, nil
+	})
 }
 
 // getGroupMsgHistory 返回群消息历史, 按时间升序
@@ -150,7 +169,7 @@ func (c *BotContext) getGroupMsgHistory(p msgParams) actionResponse {
 	if err != nil {
 		return failResponse(1200, "查询群历史失败: "+err.Error())
 	}
-	return okResponse(map[string]any{"messages": messageViews(data)})
+	return okResponse(map[string]any{"messages": c.messageViews(data)})
 }
 
 // getFriendMsgHistory 返回与某个用户的私聊历史, 按时间升序
@@ -164,7 +183,7 @@ func (c *BotContext) getFriendMsgHistory(p msgParams) actionResponse {
 	if err != nil {
 		return failResponse(1200, "查询私聊历史失败: "+err.Error())
 	}
-	return okResponse(map[string]any{"messages": messageViews(data)})
+	return okResponse(map[string]any{"messages": c.messageViews(data)})
 }
 
 func historyCount(n flexInt) int {
@@ -178,10 +197,12 @@ func historyCount(n flexInt) int {
 	return count
 }
 
-func messageViews(data [][]byte) []map[string]any {
+// messageViews 把事件转成 OneBot get_msg 风格的对象, 顺带刷新中转媒体链接
+func (c *BotContext) messageViews(data [][]byte) []map[string]any {
 	msgs := make([]map[string]any, 0, len(data))
 	for _, d := range data {
 		if ev, ok := decodeMessage(d); ok {
+			c.resolveEventMedia(&ev)
 			msgs = append(msgs, messageView(ev))
 		}
 	}

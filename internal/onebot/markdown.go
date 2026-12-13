@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
-	"encoding/base64"
 	"encoding/hex"
 	"fmt"
 	"image"
@@ -16,7 +15,6 @@ import (
 
 	"io"
 	"net/http"
-	"os"
 	"strings"
 	"time"
 
@@ -85,9 +83,9 @@ func (c *BotContext) downloadBytes(ctx context.Context, rawURL string) ([]byte, 
 	return data, nil
 }
 
-// imageSource 计算图片来源标识, 用于在 onebot_media 里跨消息去重
+// mediaSource 计算媒体来源标识, 用于在 onebot_media 里跨消息去重
 // 公网 URL 直接用链接本身; 本地/base64 用内容 hash(内容可能变化)
-func imageSource(file string, data []byte) string {
+func mediaSource(file string, data []byte) string {
 	if strings.HasPrefix(file, "http://") || strings.HasPrefix(file, "https://") {
 		return "url:" + file
 	}
@@ -102,50 +100,43 @@ func imageSource(file string, data []byte) string {
 // 同一个来源只会下载/转存一次, 命中 onebot_media 缓存后直接复用
 func (c *BotContext) resolveImageForMarkdown(ctx context.Context, file string) (string, int, int, error) {
 	store := media.New(c.mgr.app)
-	isRemote := strings.HasPrefix(file, "http://") || strings.HasPrefix(file, "https://")
+
+	// 出站队列里存的是 media:// 引用: 每次发送重新生成预签名链接
+	if id := mediaRefID(file); id != "" {
+		m, err := store.Resolve(id)
+		if err != nil {
+			return "", 0, 0, err
+		}
+		return m.URL, m.Width, m.Height, nil
+	}
 
 	// 公网链接可以只凭 URL 判断缓存, 连下载都不需要
-	if isRemote && !needMirror(file) {
-		if img, ok, err := store.FindImage(c.botID, "url:"+file); err == nil && ok {
-			return img.URL, img.Width, img.Height, nil
+	if isRemoteURL(file) && !needMirror(file) {
+		if m, ok, err := store.Find(c.botID, "image", "url:"+file); err == nil && ok {
+			return m.URL, m.Width, m.Height, nil
 		}
 	}
 
 	// 其余情况先拿到原始数据(顺便用于内容 hash 与尺寸解析)
-	var data []byte
-	var err error
-	switch {
-	case isRemote:
-		data, err = c.downloadBytes(ctx, file)
-		if err != nil {
-			return "", 0, 0, fmt.Errorf("图片需要服务端本身能访问: %w", err)
-		}
-	case strings.HasPrefix(file, "base64://"):
-		data, err = base64.StdEncoding.DecodeString(strings.TrimPrefix(file, "base64://"))
-		if err != nil {
-			return "", 0, 0, fmt.Errorf("base64 解码失败: %w", err)
-		}
-	default:
-		data, err = os.ReadFile(strings.TrimPrefix(file, "file://"))
-		if err != nil {
-			return "", 0, 0, fmt.Errorf("读取本地图片失败(仅支持服务本机路径): %w", err)
-		}
-	}
-
-	source := imageSource(file, data)
-	if img, ok, ferr := store.FindImage(c.botID, source); ferr == nil && ok {
-		return img.URL, img.Width, img.Height, nil
-	}
-
-	w, h := imageSize(data)
-	url, err := store.SaveImage(c.botID, source, "media"+extensionOf(data), data, media.Image{Width: w, Height: h})
+	data, err := c.loadMediaData(ctx, file)
 	if err != nil {
 		return "", 0, 0, err
 	}
-	if err := verifyMediaURL(ctx, url); err != nil {
+
+	source := mediaSource(file, data)
+	if m, ok, ferr := store.Find(c.botID, "image", source); ferr == nil && ok {
+		return m.URL, m.Width, m.Height, nil
+	}
+
+	w, h := imageSize(data)
+	m, err := store.SaveMedia(c.botID, "image", source, "media"+extensionOf(data), data, w, h)
+	if err != nil {
 		return "", 0, 0, err
 	}
-	return url, w, h, nil
+	if err := verifyMediaURL(ctx, m.URL); err != nil {
+		return "", 0, 0, err
+	}
+	return m.URL, w, h, nil
 }
 
 // markdownEscaper 转义 markdown 特殊字符

@@ -47,81 +47,106 @@ func New(app core.App) *Store {
 	return &Store{app: app, s3: s3, expiry: expiry}
 }
 
-// SavePath 保存本地文件, 返回可访问 URL
-func (s *Store) SavePath(botID, kind, localPath string) (string, error) {
+// SavePath 保存本地文件
+func (s *Store) SavePath(botID, kind, localPath string) (Media, error) {
 	f, err := filesystem.NewFileFromPath(localPath)
 	if err != nil {
-		return "", fmt.Errorf("读取本地文件失败: %w", err)
+		return Media{}, fmt.Errorf("读取本地文件失败: %w", err)
 	}
-	return s.save(botID, kind, f, nil)
+	return s.saveMedia(botID, kind, f, nil)
 }
 
-// SaveBytes 保存内存数据, 返回可访问 URL
-func (s *Store) SaveBytes(botID, kind, filename string, data []byte) (string, error) {
+// SaveBytes 保存内存数据
+func (s *Store) SaveBytes(botID, kind, filename string, data []byte) (Media, error) {
 	f, err := filesystem.NewFileFromBytes(data, filename)
 	if err != nil {
-		return "", fmt.Errorf("构造文件失败: %w", err)
+		return Media{}, fmt.Errorf("构造文件失败: %w", err)
 	}
-	return s.save(botID, kind, f, nil)
+	return s.saveMedia(botID, kind, f, nil)
 }
 
-// Image 已中转的图片: URL 与尺寸
-type Image struct {
+// Media 已中转的媒体: 记录 id 与可访问 URL
+// 发送队列与事件日志里只存 id, 用到时再用 Resolve 换新的预签名链接
+type Media struct {
+	ID     string
 	URL    string
 	Width  int
 	Height int
 }
 
-// FindImage 按来源查已中转的图片, 用于跨消息去重
-// 同一个图片链接只下载/转存一次
-func (s *Store) FindImage(botID, source string) (Image, bool, error) {
+// Find 按来源查已中转的媒体, 用于跨消息去重
+// 同一个来源只会下载/转存一次; kind 参与匹配, 避免同内容的图片与语音/文件互相串用
+func (s *Store) Find(botID, kind, source string) (Media, bool, error) {
 	if source == "" {
-		return Image{}, false, nil
+		return Media{}, false, nil
 	}
 	recs, err := s.app.FindRecordsByFilter(db.TableMedia,
-		"bot = {:bot} && source = {:source}", "-created", 1, 0,
-		dbx.Params{"bot": botID, "source": source},
+		"bot = {:bot} && kind = {:kind} && source = {:source}", "-created", 1, 0,
+		dbx.Params{"bot": botID, "kind": kind, "source": source},
 	)
 	if err != nil {
-		return Image{}, false, err
+		return Media{}, false, err
 	}
 	if len(recs) == 0 {
-		return Image{}, false, nil
+		return Media{}, false, nil
 	}
 	// 命中即视为一次使用, 刷新后清理不会把它当过期媒体删掉
 	s.touch(recs[0])
-	url, err := s.recordURL(recs[0])
+	m, err := s.toMedia(recs[0])
 	if err != nil {
-		return Image{}, false, err
+		return Media{}, false, err
 	}
-	return Image{
-		URL:    url,
-		Width:  recs[0].GetInt("width"),
-		Height: recs[0].GetInt("height"),
-	}, true, nil
+	return m, true, nil
 }
 
-// SaveImage 保存图片并记录来源与尺寸, 便于后续按来源去重
-func (s *Store) SaveImage(botID, source, filename string, data []byte, img Image) (string, error) {
+// SaveMedia 保存媒体并记录来源与尺寸(图片), 便于后续按来源去重
+func (s *Store) SaveMedia(botID, kind, source, filename string, data []byte, w, h int) (Media, error) {
 	f, err := filesystem.NewFileFromBytes(data, filename)
 	if err != nil {
-		return "", fmt.Errorf("构造文件失败: %w", err)
+		return Media{}, fmt.Errorf("构造文件失败: %w", err)
 	}
-	return s.save(botID, "image", f, map[string]any{
+	return s.saveMedia(botID, kind, f, map[string]any{
 		"source": source,
-		"width":  img.Width,
-		"height": img.Height,
+		"width":  w,
+		"height": h,
 	})
 }
 
-func (s *Store) save(botID, kind string, f *filesystem.File, extra map[string]any) (string, error) {
+// Resolve 按记录 id 生成可访问 URL, 命中即刷新 last_used
+// 预签名链接有有效期, 每次发送 / 查历史都重新生成
+func (s *Store) Resolve(id string) (Media, error) {
+	if id == "" {
+		return Media{}, fmt.Errorf("缺少中转媒体 id")
+	}
+	rec, err := s.app.FindRecordById(db.TableMedia, id)
+	if err != nil {
+		return Media{}, fmt.Errorf("中转媒体不存在: %w", err)
+	}
+	s.touch(rec)
+	return s.toMedia(rec)
+}
+
+func (s *Store) toMedia(rec *core.Record) (Media, error) {
+	url, err := s.recordURL(rec)
+	if err != nil {
+		return Media{}, err
+	}
+	return Media{
+		ID:     rec.Id,
+		URL:    url,
+		Width:  rec.GetInt("width"),
+		Height: rec.GetInt("height"),
+	}, nil
+}
+
+func (s *Store) saveMedia(botID, kind string, f *filesystem.File, extra map[string]any) (Media, error) {
 	if s.s3 == nil {
-		return "", fmt.Errorf("未配置 S3, 不支持发送图片等中转媒体; 请改用公网可访问的 URL 或在 PocketBase 设置里配置 S3")
+		return Media{}, fmt.Errorf("未配置 S3, 不支持发送图片等中转媒体; 请改用公网可访问的 URL 或在 PocketBase 设置里配置 S3")
 	}
 
 	col, err := s.app.FindCachedCollectionByNameOrId(db.TableMedia)
 	if err != nil {
-		return "", err
+		return Media{}, err
 	}
 
 	rec := core.NewRecord(col)
@@ -137,9 +162,9 @@ func (s *Store) save(botID, kind string, f *filesystem.File, extra map[string]an
 
 	// PB 保存时会写入 S3, 删除记录时自动删除对象
 	if err := s.app.Save(rec); err != nil {
-		return "", fmt.Errorf("保存中转文件失败: %w", err)
+		return Media{}, fmt.Errorf("保存中转文件失败: %w", err)
 	}
-	return s.recordURL(rec)
+	return s.toMedia(rec)
 }
 
 // touch 刷新媒体最近使用时间
