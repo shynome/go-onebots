@@ -65,11 +65,12 @@ func (s *Store) SaveBytes(botID, kind, filename string, data []byte) (Media, err
 	return s.saveMedia(botID, kind, f, nil)
 }
 
-// Media 已中转的媒体: 记录 id 与可访问 URL
+// Media 已中转的媒体: 记录 id、可访问 URL 与原始文件名
 // 发送队列与事件日志里只存 id, 用到时再用 Resolve 换新的预签名链接
 type Media struct {
 	ID     string
 	URL    string
+	Name   string // 落库时的文件名, OneBot 消息段的 file 字段用它
 	Width  int
 	Height int
 }
@@ -134,6 +135,7 @@ func (s *Store) toMedia(rec *core.Record) (Media, error) {
 	return Media{
 		ID:     rec.Id,
 		URL:    url,
+		Name:   rec.GetString("file"),
 		Width:  rec.GetInt("width"),
 		Height: rec.GetInt("height"),
 	}, nil

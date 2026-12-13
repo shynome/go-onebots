@@ -12,6 +12,7 @@ import (
 	"github.com/pocketbase/pocketbase/tests"
 	"github.com/shynome/go-onebots/db"
 	_ "github.com/shynome/go-onebots/db/migrations"
+	"github.com/shynome/go-onebots/internal/media"
 )
 
 func TestMediaRefID(t *testing.T) {
@@ -78,21 +79,43 @@ func TestResolveMediaRefs(t *testing.T) {
 		{Type: "record", Data: map[string]string{"file": "media://gone"}},
 	}
 
-	resolveMediaRefs(segs, func(id string) (string, error) {
+	resolveMediaRefs(segs, func(id string) (media.Media, error) {
 		if id == "gone" {
-			return "", errors.New("已清理")
+			return media.Media{}, errors.New("已清理")
 		}
-		return "https://s3/" + id, nil
+		return media.Media{ID: id, Name: id + ".png", URL: "https://s3/" + id}, nil
 	})
 
-	if segs[0].Data["file"] != "https://s3/m1" {
-		t.Fatalf("引用应换成可访问链接: %+v", segs[0])
+	if segs[0].Data["file"] != "m1.png" || segs[0].Data["url"] != "https://s3/m1" {
+		t.Fatalf("file 应为文件名、url 应为可访问链接: %+v", segs[0])
 	}
 	if segs[1].Data["file"] != "https://a/b.png" {
 		t.Fatalf("非引用不应改动: %+v", segs[1])
 	}
 	if segs[2].Data["file"] != "media://gone" {
 		t.Fatalf("媒体已清理时应保留原引用: %+v", segs[2])
+	}
+}
+
+func TestRewriteSegmentMediaFromResolvedHistory(t *testing.T) {
+	segs := []Segment{
+		{Type: "image", Data: map[string]string{"file": "media01.png", "url": "https://s3/media01.png"}},
+	}
+
+	var sources []string
+	err := rewriteSegmentMedia(segs, func(src string) (string, error) {
+		sources = append(sources, src)
+		return "media://m3", nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if len(sources) != 1 || sources[0] != "https://s3/media01.png" {
+		t.Fatalf("file 只有文件名时应退回 url 转存, 实际 %+v", sources)
+	}
+	if segs[0].Data["file"] != "media://m3" || segs[0].Data["url"] != "" {
+		t.Fatalf("应改写成引用并清掉 url: %+v", segs[0])
 	}
 }
 

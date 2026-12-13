@@ -79,7 +79,7 @@ func TestResolve(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if m.ID != "m1" || m.Width != 640 || m.Height != 480 {
+	if m.ID != "m1" || m.Width != 640 || m.Height != 480 || m.Name != "x.png" {
 		t.Fatalf("解析结果不对: %+v", m)
 	}
 	// PB 在 S3 里的对象 key 是 {collectionId}/{recordId}/{filename}

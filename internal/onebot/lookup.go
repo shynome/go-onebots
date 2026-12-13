@@ -145,16 +145,16 @@ func (c *BotContext) getMsg(p msgParams) actionResponse {
 // 预签名链接有有效期, 所以每次读取时重新生成
 func (c *BotContext) resolveEventMedia(ev *wsEvent) {
 	var store *media.Store
-	resolveMediaRefs(ev.Message, func(id string) (string, error) {
+	resolveMediaRefs(ev.Message, func(id string) (media.Media, error) {
 		if store == nil {
 			store = media.New(c.mgr.app)
 		}
 		m, err := store.Resolve(id)
 		if err != nil {
 			c.logger.Debug("历史消息引用的中转媒体已不存在", "bot", c.botID, "media", id, "error", err)
-			return "", err
+			return media.Media{}, err
 		}
-		return m.URL, nil
+		return m, nil
 	})
 }
 

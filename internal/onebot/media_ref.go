@@ -31,6 +31,15 @@ func isRemoteURL(s string) bool {
 	return strings.HasPrefix(s, "http://") || strings.HasPrefix(s, "https://")
 }
 
+// isMediaSource 判断 file 是否自带可解析的媒体数据
+// 历史消息里的 file 是文件名, 只有 url 能真正取到内容
+func isMediaSource(s string) bool {
+	return isRemoteURL(s) ||
+		strings.HasPrefix(s, "base64://") ||
+		strings.HasPrefix(s, "file://") ||
+		strings.HasPrefix(s, "/")
+}
+
 // prepareOutbound 把消息里的媒体先转存到 onebot_media
 // 段内只留 media:// 引用, base64 不再写进 onebot_outbox / onebot_events
 func (c *BotContext) prepareOutbound(ctx context.Context, ob *outbound) error {
@@ -61,10 +70,14 @@ func rewriteSegmentMedia(segs []Segment, persist func(src string) (string, error
 			continue
 		}
 		src := s.Data["file"]
-		if src == "" {
+		if mediaRefID(src) != "" {
+			continue
+		}
+		// 历史消息段原样回发时 file 只是文件名, 退回 url 取数据
+		if !isMediaSource(src) && isRemoteURL(s.Data["url"]) {
 			src = s.Data["url"]
 		}
-		if src == "" || mediaRefID(src) != "" {
+		if src == "" {
 			continue
 		}
 		ref, err := persist(src)
@@ -77,19 +90,23 @@ func rewriteSegmentMedia(segs []Segment, persist func(src string) (string, error
 	return nil
 }
 
-// resolveMediaRefs 把段里的 media:// 引用换成可访问 URL
-func resolveMediaRefs(segs []Segment, resolve func(id string) (string, error)) {
+// resolveMediaRefs 把段里的 media:// 引用换成可访问链接
+// OneBot 规范里收消息时 file 是文件名、url 才是可访问地址, 所以两个字段都填
+func resolveMediaRefs(segs []Segment, resolve func(id string) (media.Media, error)) {
 	for i := range segs {
 		s := &segs[i]
 		id := mediaRefID(s.Data["file"])
 		if id == "" {
 			continue
 		}
-		url, err := resolve(id)
+		m, err := resolve(id)
 		if err != nil {
 			continue
 		}
-		s.Data["file"] = url
+		if m.Name != "" {
+			s.Data["file"] = m.Name
+		}
+		s.Data["url"] = m.URL
 	}
 }
 
