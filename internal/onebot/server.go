@@ -259,10 +259,21 @@ func (c *BotContext) pushPendingLocked(id string, data []byte) {
 }
 
 func (c *BotContext) broadcast(ev wsEvent, raw []byte) {
-	data, err := json.Marshal(ev)
+	// 落库的版本保留 media:// 引用(长期有效, 读取时再签);
+	// 推给客户端与离线补发队列的是现签链接, 客户端不用自己解析引用
+	stored, err := json.Marshal(ev)
 	if err != nil {
 		c.logger.Warn("序列化事件失败", "bot", c.botID, "error", err)
 		return
+	}
+	push := stored
+	if hasMediaRefs(ev.Message) {
+		view := ev
+		view.Message = cloneSegments(ev.Message)
+		c.resolveEventMedia(&view)
+		if data, merr := json.Marshal(view); merr == nil {
+			push = data
+		}
 	}
 
 	seq := atomic.AddInt64(&c.seq, 1)
@@ -273,7 +284,7 @@ func (c *BotContext) broadcast(ev wsEvent, raw []byte) {
 		GroupID:     ev.GroupID,
 		MessageID:   ev.MessageID,
 		Content:     ev.RawMessage,
-		Data:        data,
+		Data:        stored,
 		Raw:         raw,
 	})
 	if err != nil {
@@ -286,7 +297,7 @@ func (c *BotContext) broadcast(ev wsEvent, raw []byte) {
 	delivered := 0
 	for cl := range c.clients {
 		ctx, cancel := context.WithTimeout(context.Background(), writeTimeout)
-		err := cl.writeRaw(ctx, data)
+		err := cl.writeRaw(ctx, push)
 		cancel()
 		if err != nil {
 			c.logger.Debug("推送事件失败", "bot", c.botID, "error", err)
@@ -298,7 +309,7 @@ func (c *BotContext) broadcast(ev wsEvent, raw []byte) {
 	}
 
 	if delivered == 0 {
-		c.pushPendingLocked(id, data)
+		c.pushPendingLocked(id, push)
 		c.logger.Warn("没有 OneBot 客户端连接, 事件已缓存待补发",
 			"bot", c.botID, "message_type", ev.MessageType,
 			"user_id", ev.UserID, "group_id", ev.GroupID, "pending", len(c.pending))

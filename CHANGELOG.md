@@ -1,5 +1,25 @@
 # Changelog
 
+## [0.7.1] - 2026-12-13
+
+### 修复
+
+- **入站媒体收到即转存**：QQ 下发的附件链接带 `rkey`，实测约 2 小时失效
+  （`-5503007 download url has expired` / 文件被清理时 `-5503042 file has expired`）
+  - 图片 / 语音 / 视频 / 文件统一转存进 `onebot_media`，事件段变成
+    `{"file":"<文件名>","url":"media://<记录id>"}`
+  - 推给客户端与离线补发队列的是现签链接；`onebot_events` 只留引用，
+    `get_msg` / 历史查询时重新签发，不再随 QQ 链接过期
+  - 来源按内容 sha256 去重（QQ 链接里的 `rkey` 每次都会变，不能用 URL 做 key）
+  - 流式下载到临时文件（大视频不进内存），单条消息总预算 120 秒、多附件并发 4 路
+  - 下载前用 QQ 声明的文件大小预判，超过 100MB 直接跳过、不浪费流量
+  - 未配 S3、下载失败、超限时保留 QQ 原链接继续投递
+- **`onebot_media.file` 单文件上限显式设为 100MB**：FileField 不设 `MaxSize` 时
+  PocketBase 默认只允许 5MB，超过的媒体（视频等）此前根本存不进去；
+  代码侧常量统一为 `db.MediaMaxSize`
+- `broadcast` 拆分落库版本与投递版本：落库存 `media://` 引用，投递用现签链接；
+  `resolveMediaRefs` 同时处理放在 `file`（出站）与 `url`（入站）上的引用
+
 ## [0.7.0] - 2026-12-13
 
 ### 新增

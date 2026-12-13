@@ -15,6 +15,7 @@ import (
 
 	"io"
 	"net/http"
+	"os"
 	"strings"
 	"time"
 
@@ -46,6 +47,20 @@ func imageSize(data []byte) (int, int) {
 	return cfg.Width, cfg.Height
 }
 
+// imageSizeFile 从本地文件解析宽高, 只读文件头, 不整份读进内存
+func imageSizeFile(path string) (int, int) {
+	f, err := os.Open(path)
+	if err != nil {
+		return 0, 0
+	}
+	defer f.Close()
+	cfg, _, err := image.DecodeConfig(f)
+	if err != nil || cfg.Width <= 0 || cfg.Height <= 0 {
+		return 0, 0
+	}
+	return cfg.Width, cfg.Height
+}
+
 // markdownImage QQ markdown 的图片必须带尺寸, 否则会退化成 [alt] 文字
 func markdownImage(w, h int, url string) string {
 	if w <= 0 || h <= 0 {
@@ -55,7 +70,7 @@ func markdownImage(w, h int, url string) string {
 	return fmt.Sprintf("![image #%dpx #%dpx](%s)", w, h, url)
 }
 
-// downloadBytes 下载远端资源(上限 maxMirrorSize)
+// downloadBytes 下载远端资源(上限 maxMediaSize)
 func (c *BotContext) downloadBytes(ctx context.Context, rawURL string) ([]byte, error) {
 	reqCtx, cancel := context.WithTimeout(ctx, markdownTimeout)
 	defer cancel()
@@ -73,12 +88,12 @@ func (c *BotContext) downloadBytes(ctx context.Context, rawURL string) ([]byte, 
 		return nil, fmt.Errorf("下载图片失败: HTTP %d", resp.StatusCode)
 	}
 
-	data, err := io.ReadAll(io.LimitReader(resp.Body, maxMirrorSize+1))
+	data, err := io.ReadAll(io.LimitReader(resp.Body, maxMediaSize+1))
 	if err != nil {
 		return nil, err
 	}
-	if len(data) > maxMirrorSize {
-		return nil, fmt.Errorf("图片超过 %d MB 上限", maxMirrorSize>>20)
+	if int64(len(data)) > maxMediaSize {
+		return nil, fmt.Errorf("图片超过 %d MB 上限", maxMediaSize>>20)
 	}
 	return data, nil
 }
@@ -89,6 +104,12 @@ func mediaSource(file string, data []byte) string {
 	if strings.HasPrefix(file, "http://") || strings.HasPrefix(file, "https://") {
 		return "url:" + file
 	}
+	return contentSource(file, data)
+}
+
+// contentSource 强制按内容 hash 计算来源
+// 入站链接带 rkey 签名且会轮换, 只能用内容判断是不是同一份媒体
+func contentSource(file string, data []byte) string {
 	if len(data) > 0 {
 		sum := sha256.Sum256(data)
 		return "sha256:" + hex.EncodeToString(sum[:])

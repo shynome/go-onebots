@@ -97,6 +97,22 @@ func TestResolve(t *testing.T) {
 	}
 }
 
+func TestMediaFileMaxSize(t *testing.T) {
+	app := newTestApp(t)
+	col, err := app.FindCollectionByNameOrId(db.TableMedia)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f, ok := col.Fields.GetByName("file").(*core.FileField)
+	if !ok {
+		t.Fatal("onebot_media.file 应为文件字段")
+	}
+	// FileField 不显式设置时 PB 只允许 5MB, 迁移必须按 MediaMaxSize 写入
+	if f.MaxSize != db.MediaMaxSize {
+		t.Fatalf("file.MaxSize = %d, 期望 %d", f.MaxSize, db.MediaMaxSize)
+	}
+}
+
 func TestResolveUsesPublicEndpoint(t *testing.T) {
 	app := newTestAppWithEndpoint(t, "http://oss-cn-hangzhou-internal.aliyuncs.com")
 	botID := newBot(t, app)

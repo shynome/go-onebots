@@ -1,11 +1,13 @@
 package onebot
 
 import (
+	"context"
 	"encoding/json"
 	"path"
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/shynome/go-onebots/internal/idmap"
@@ -66,7 +68,8 @@ func displayName(a qqbot.Author, num int64) string {
 
 // buildMessageSegments 把文本与附件拼成 OneBot 消息段
 // selfNum 非 0 时在首位插入 at 机器人段(群聊需要, ZeroBot 靠它判断 IsToMe)
-func buildMessageSegments(content string, atts []qqbot.MessageAttachment, selfNum int64) []Segment {
+// 附件会先转存到 onebot_media, 段里只留 media:// 引用(QQ 链接 2 小时左右就失效)
+func (c *BotContext) buildMessageSegments(ctx context.Context, content string, atts []qqbot.MessageAttachment, selfNum int64) []Segment {
 	segs := make([]Segment, 0, len(atts)+2)
 	if selfNum != 0 {
 		segs = append(segs, atSegment(selfNum))
@@ -74,10 +77,45 @@ func buildMessageSegments(content string, atts []qqbot.MessageAttachment, selfNu
 	if content != "" {
 		segs = append(segs, textSegment(content))
 	}
-	for _, a := range atts {
-		seg, _ := attachmentSegment(a)
-		segs = append(segs, seg)
+	return append(segs, c.attachmentSegments(ctx, atts)...)
+}
+
+// attachmentSegments 附件转消息段并转存媒体
+// 多个附件并发下载(限 inboundMirrorWorkers 路), 共用一个总预算
+// 转存失败(未配 S3 / 下载失败 / 超限)时保留 QQ 原链接, 不阻塞事件投递
+func (c *BotContext) attachmentSegments(ctx context.Context, atts []qqbot.MessageAttachment) []Segment {
+	if len(atts) == 0 {
+		return nil
 	}
+	mirrorCtx, cancel := context.WithTimeout(ctx, inboundMirrorBudget)
+	defer cancel()
+
+	segs := make([]Segment, len(atts))
+	sem := make(chan struct{}, inboundMirrorWorkers)
+	var wg sync.WaitGroup
+	for i, a := range atts {
+		info := describeAttachment(a)
+		segs[i] = info.segment()
+		if info.url == "" {
+			continue
+		}
+		wg.Add(1)
+		go func(i int, info attachmentInfo) {
+			defer wg.Done()
+			sem <- struct{}{}
+			defer func() { <-sem }()
+
+			ref, err := c.persistInbound(mirrorCtx, info)
+			if err != nil {
+				c.logger.Warn("入站媒体未能转存, 保留 QQ 原链接(短期失效)",
+					"bot", c.botID, "kind", info.kind, "error", err)
+				return
+			}
+			segs[i].Data["file"] = info.name
+			segs[i].Data["url"] = ref
+		}(i, info)
+	}
+	wg.Wait()
 	return segs
 }
 
@@ -88,8 +126,7 @@ func buildRawMessage(content string, atts []qqbot.MessageAttachment, selfNum int
 	}
 	sb.WriteString(content)
 	for _, a := range atts {
-		_, cq := attachmentSegment(a)
-		sb.WriteString(cq)
+		sb.WriteString("[CQ:" + describeAttachment(a).cq())
 	}
 	return sb.String()
 }
@@ -111,8 +148,18 @@ func isVideoFilename(name string) bool {
 	return false
 }
 
-// attachmentSegment 附件转 OneBot 消息段
-func attachmentSegment(a qqbot.MessageAttachment) (Segment, string) {
+// attachmentInfo 附件的 OneBot 段类型与来源
+// 拆出来是为了让消息段与 CQ 码(raw_message)用同一份判断
+type attachmentInfo struct {
+	kind    string // image / record / video / file
+	name    string // 文件名(空时占位), 段里的 file 与 CQ 码里都用它
+	rawName string // QQ 给的原文件名, file 段额外需要的 name 字段
+	url     string // QQ 下发的下载链接, 短期有效
+	size    int64  // QQ 声明的大小, 用来在下载前挡掉超限文件
+}
+
+// describeAttachment 判断附件类型并取出下载链接
+func describeAttachment(a qqbot.MessageAttachment) attachmentInfo {
 	ct := strings.ToLower(a.ContentType)
 	name := a.Filename
 	if name == "" {
@@ -121,21 +168,36 @@ func attachmentSegment(a qqbot.MessageAttachment) (Segment, string) {
 
 	switch {
 	case strings.HasPrefix(ct, "image/") || (ct == "file" && isImageFilename(a.Filename)):
-		return Segment{Type: "image", Data: map[string]string{"file": a.URL, "url": a.URL}},
-			"[CQ:image,file=" + name + "]"
+		return attachmentInfo{kind: "image", name: name, url: a.URL, size: a.Size}
 	case ct == "voice" || strings.HasPrefix(ct, "audio/"):
 		url := a.VoiceWavURL
 		if url == "" {
 			url = a.URL
 		}
-		return Segment{Type: "record", Data: map[string]string{"file": url, "url": url}},
-			"[CQ:record,file=" + name + "]"
+		return attachmentInfo{kind: "record", name: name, url: url, size: a.Size}
 	case strings.HasPrefix(ct, "video/") || (ct == "file" && isVideoFilename(a.Filename)):
-		return Segment{Type: "video", Data: map[string]string{"file": a.URL, "url": a.URL}},
-			"[CQ:video,file=" + name + "]"
+		return attachmentInfo{kind: "video", name: name, url: a.URL, size: a.Size}
 	default:
-		return Segment{Type: "file", Data: map[string]string{"file": a.URL, "url": a.URL, "name": a.Filename}},
-			"[CQ:file,name=" + name + "]"
+		return attachmentInfo{kind: "file", name: name, url: a.URL, size: a.Size, rawName: a.Filename}
+	}
+}
+
+// segment 生成 OneBot 消息段, url 未转存时 file 直接给 QQ 链接
+func (a attachmentInfo) segment() Segment {
+	data := map[string]string{"file": a.url, "url": a.url}
+	if a.kind == "file" {
+		data["name"] = a.rawName
+	}
+	return Segment{Type: a.kind, Data: data}
+}
+
+// cq 生成 raw_message 里的 CQ 码后缀
+func (a attachmentInfo) cq() string {
+	switch a.kind {
+	case "file":
+		return "file,name=" + a.name + "]"
+	default:
+		return a.kind + ",file=" + a.name + "]"
 	}
 }
 
@@ -352,7 +414,7 @@ func (c *BotContext) emitC2C(msg qqbot.C2CMessage, data json.RawMessage) {
 			Nickname: displayName(msg.Author, userNum),
 			Sex:      "unknown",
 		},
-		Message: buildMessageSegments(msg.Content, msg.Attachments, 0),
+		Message: c.buildMessageSegments(context.Background(), msg.Content, msg.Attachments, 0),
 	}, data)
 }
 
@@ -482,10 +544,7 @@ func (c *BotContext) buildGroupSegments(msg qqbot.GroupATMessage, selfNum int64,
 		}
 	}
 
-	for _, a := range msg.Attachments {
-		seg, _ := attachmentSegment(a)
-		segs = append(segs, seg)
-	}
+	segs = append(segs, c.attachmentSegments(context.Background(), msg.Attachments)...)
 	return segs
 }
 

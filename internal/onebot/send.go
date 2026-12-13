@@ -10,6 +10,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"os"
 	"regexp"
 	"strconv"
 	"strings"
@@ -18,6 +19,7 @@ import (
 
 	"github.com/pocketbase/pocketbase/core"
 	"github.com/pocketbase/pocketbase/tools/types"
+	"github.com/shynome/go-onebots/db"
 	"github.com/shynome/go-onebots/internal/bot"
 	"github.com/shynome/go-onebots/internal/eventlog"
 	"github.com/shynome/go-onebots/internal/idmap"
@@ -639,8 +641,9 @@ func (c *BotContext) resolveMediaURL(ctx context.Context, m mediaItem) (string, 
 	}
 }
 
-// maxMirrorSize 内网媒体转存时允许的最大体积
-const maxMirrorSize = 20 << 20
+// maxMediaSize 单个中转媒体允许的最大体积
+// 与 onebot_media.file 的 MaxSize 保持一致, 超限的直接不下载/不转存
+const maxMediaSize = int64(db.MediaMaxSize)
 
 // mirrorTimeout 内网媒体下载超时, 慢内网的大文件可能要很久
 const mirrorTimeout = 3 * time.Minute
@@ -691,12 +694,12 @@ func (c *BotContext) mirrorRemoteMedia(ctx context.Context, rawURL, kind string)
 		return "", fmt.Errorf("下载内网媒体失败: HTTP %d", resp.StatusCode)
 	}
 
-	data, err := io.ReadAll(io.LimitReader(resp.Body, maxMirrorSize+1))
+	data, err := io.ReadAll(io.LimitReader(resp.Body, maxMediaSize+1))
 	if err != nil {
 		return "", fmt.Errorf("读取内网媒体失败: %w", err)
 	}
-	if len(data) > maxMirrorSize {
-		return "", fmt.Errorf("内网媒体超过 %d MB 上限", maxMirrorSize>>20)
+	if int64(len(data)) > maxMediaSize {
+		return "", fmt.Errorf("内网媒体超过 %d MB 上限", maxMediaSize>>20)
 	}
 
 	name := "media" + extensionOf(data)
@@ -719,6 +722,18 @@ func extensionOf(data []byte) string {
 		return exts[0]
 	}
 	return ".bin"
+}
+
+// extensionOfFile 根据文件头推断扩展名, 只读前 512 字节
+func extensionOfFile(path string) string {
+	f, err := os.Open(path)
+	if err != nil {
+		return ".bin"
+	}
+	defer f.Close()
+	head := make([]byte, 512)
+	n, _ := io.ReadFull(f, head)
+	return extensionOf(head[:n])
 }
 
 // logSkipped 记录被忽略的消息段, 避免静默丢内容

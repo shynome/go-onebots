@@ -49,6 +49,12 @@ func New(app core.App) *Store {
 	return &Store{app: app, s3: s3, expiry: expiry}
 }
 
+// Enabled 是否配置了可用的 S3
+// 入站媒体转存前先判断, 避免白下载一遍才发现存不进去
+func (s *Store) Enabled() bool {
+	return s.s3 != nil
+}
+
 // SavePath 保存本地文件
 func (s *Store) SavePath(botID, kind, localPath string) (Media, error) {
 	f, err := filesystem.NewFileFromPath(localPath)
@@ -56,6 +62,25 @@ func (s *Store) SavePath(botID, kind, localPath string) (Media, error) {
 		return Media{}, fmt.Errorf("读取本地文件失败: %w", err)
 	}
 	return s.saveMedia(botID, kind, f, nil)
+}
+
+// SaveLocal 保存本地临时文件并记录来源与尺寸
+// 入站媒体先落临时文件(避免大文件进内存), 再走这里转存;
+// filename 用来修正临时文件名, 否则 PocketBase 会按随机名判断 MIME
+func (s *Store) SaveLocal(botID, kind, source, localPath, filename string, w, h int) (Media, error) {
+	f, err := filesystem.NewFileFromPath(localPath)
+	if err != nil {
+		return Media{}, fmt.Errorf("读取本地文件失败: %w", err)
+	}
+	if filename != "" {
+		f.Name = filename
+		f.OriginalName = filename
+	}
+	return s.saveMedia(botID, kind, f, map[string]any{
+		"source": source,
+		"width":  w,
+		"height": h,
+	})
 }
 
 // SaveBytes 保存内存数据

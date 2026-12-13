@@ -77,6 +77,8 @@ func TestResolveMediaRefs(t *testing.T) {
 		{Type: "image", Data: map[string]string{"file": "media://m1"}},
 		{Type: "image", Data: map[string]string{"file": "https://a/b.png"}},
 		{Type: "record", Data: map[string]string{"file": "media://gone"}},
+		// 入站消息把引用放在 url 上, file 保持文件名
+		{Type: "image", Data: map[string]string{"file": "a.png", "url": "media://m2"}},
 	}
 
 	resolveMediaRefs(segs, func(id string) (media.Media, error) {
@@ -94,6 +96,32 @@ func TestResolveMediaRefs(t *testing.T) {
 	}
 	if segs[2].Data["file"] != "media://gone" {
 		t.Fatalf("媒体已清理时应保留原引用: %+v", segs[2])
+	}
+	if segs[3].Data["file"] != "a.png" || segs[3].Data["url"] != "https://s3/m2" {
+		t.Fatalf("url 上的引用应换成链接且保留文件名: %+v", segs[3])
+	}
+}
+
+func TestHasMediaRefsAndClone(t *testing.T) {
+	plain := []Segment{{Type: "text", Data: map[string]string{"text": "hi"}}}
+	if hasMediaRefs(plain) {
+		t.Fatal("纯文本不应判定为含引用")
+	}
+
+	withRef := []Segment{
+		{Type: "text", Data: map[string]string{"text": "hi"}},
+		{Type: "image", Data: map[string]string{"file": "a.png", "url": "media://m1"}},
+	}
+	if !hasMediaRefs(withRef) {
+		t.Fatal("url 上的引用应被识别")
+	}
+
+	// 克隆必须深拷贝, 否则解析会改到落库的版本
+	clone := cloneSegments(withRef)
+	clone[0].Data["text"] = "changed"
+	clone[1].Data["url"] = "http://resolved"
+	if withRef[0].Data["text"] != "hi" || withRef[1].Data["url"] != "media://m1" {
+		t.Fatalf("clone 不是深拷贝: %+v", withRef)
 	}
 }
 
@@ -166,6 +194,32 @@ func newMediaTestContext(t *testing.T) *BotContext {
 		mgr:    &Manager{app: app},
 		botID:  bot.Id,
 		logger: app.Logger(),
+	}
+}
+
+func TestPersistInboundWithoutS3(t *testing.T) {
+	app, err := tests.NewTestApp()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(app.Cleanup)
+
+	c := &BotContext{mgr: &Manager{app: app}, botID: "b1", logger: app.Logger()}
+
+	// 未配置 S3 时应先拒绝, 而不是白下载一遍(127.0.0.1:1 不可达)
+	_, err = c.persistInbound(context.Background(), attachmentInfo{
+		kind: "image", name: "a.png", url: "http://127.0.0.1:1/x.png",
+	})
+	if err == nil || !strings.Contains(err.Error(), "未配置 S3") {
+		t.Fatalf("应提示未配置 S3, 实际 %v", err)
+	}
+
+	// 声明大小超过上限时应直接跳过, 连 S3 检查都不做
+	_, err = c.persistInbound(context.Background(), attachmentInfo{
+		kind: "video", name: "a.mp4", url: "http://127.0.0.1:1/x.mp4", size: maxMediaSize + 1,
+	})
+	if err == nil || !strings.Contains(err.Error(), "上限") {
+		t.Fatalf("超限媒体应直接拒绝, 实际 %v", err)
 	}
 }
 

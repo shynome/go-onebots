@@ -144,6 +144,9 @@ func (c *BotContext) getMsg(p msgParams) actionResponse {
 // resolveEventMedia 把历史消息里的 media:// 引用换成新的中转媒体链接
 // 预签名链接有有效期, 所以每次读取时重新生成
 func (c *BotContext) resolveEventMedia(ev *wsEvent) {
+	if c.mgr == nil || c.mgr.app == nil {
+		return
+	}
 	var store *media.Store
 	resolveMediaRefs(ev.Message, func(id string) (media.Media, error) {
 		if store == nil {
