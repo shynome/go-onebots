@@ -146,6 +146,7 @@ go run . serve --http=127.0.0.1:8090
    - `enabled`：服务启动时是否自动连接；新建记录保存后立即生效，
      运行中改开关要用下面的 `do_action`（`stop` / `restart`）
    - `onebot_token`：OneBot 客户端连接时使用的 Bearer token，留空则不校验
+   - `webhook` / `commands`：可选，配置后由外部 webhook 直接响应指令，见「指令 webhook」
 3. `ws_status` 变为「运行中」后即可连接
 
 ### OneBot 连接地址
@@ -235,6 +236,53 @@ ONEBOT_TOKEN=<onebot_token> go -C examples/zerobot run .
 
 ```bash
 go run ./cmd/obtest -url ws://127.0.0.1:8090/onebot/v11/<botId>/ws -token <onebot_token>
+```
+
+## 指令 webhook
+
+在 `qq_bots` 里配置：
+
+- `webhook`：外部服务地址，留空则不启用
+- `commands`：指令名数组，如 `["ping","help"]`
+
+消息去掉 `@` 标记后形如 `/ping args`，且 `ping` 在 `commands` 里时触发。
+群聊只在 `@` 机器人时触发，避免全量消息模式下抢答普通聊天；私聊直接触发。
+指令名大小写敏感，`/pingx` 不会命中 `ping`。
+
+服务端会 POST 如下 JSON：
+
+```json
+{
+  "bot_id": "<qq_bots 记录 id>",
+  "time": 1765617600,
+  "scene": "group",
+  "sub_type": "normal",
+  "self_id": 10000000001,
+  "user_id": 10000000002,
+  "group_id": 10000000003,
+  "user_openid": "<QQ 用户 openid>",
+  "group_openid": "<QQ 群 openid>",
+  "message_id": "<QQ 原始 msg_id>",
+  "message": "/ping hello",
+  "command": "ping",
+  "args": "hello",
+  "sender": { "user_id": 10000000002, "nickname": "小明", "role": "member" },
+  "raw": { "id": "...", "content": "/ping hello" }
+}
+```
+
+- **返回 200**：响应体按 OneBot 消息解析（段数组 / 单段 / CQ 码字符串 / 纯文本），
+  服务端直接用它做被动回复。该入站消息与回复都**不写入 `onebot_events` / `onebot_outbox`**，
+  也不会推给 OneBot 客户端，适合不想污染聊天记录的轻量指令。
+- **非 200 / 请求失败 / 回复发送失败**：消息按普通消息写入 `onebot_events` 并广播给
+  OneBot 客户端，同时以 error 级别写入 PocketBase `_logs`，可在后台日志中排查。
+
+响应体示例（段数组）：
+
+```json
+[
+  { "type": "text", "data": { "text": "pong" } }
+]
 ```
 
 ## 构建与部署

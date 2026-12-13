@@ -1,5 +1,16 @@
 # Changelog
 
+## [0.6.4] - 2026-12-13
+
+### 新增
+
+- **指令 webhook**：`qq_bots` 增加 `webhook` / `commands` 字段，外部服务可直接响应固定指令
+  - 消息形如 `/cmd args` 且 `cmd` 在 `commands` 中时 POST 到 `webhook`
+  - 返回 200 时用响应体（OneBot 消息）直接被动回复，不写 `onebot_events` / `onebot_outbox`，
+    也不推给 OneBot 客户端
+  - 非 200 / 请求失败 / 回复发送失败时，消息按普通消息记录并广播，错误写入 `_logs`
+  - 群聊只在 @ 机器人时触发，私聊直接触发
+
 ## [0.6.3] - 2026-12-13
 
 ### 修复

@@ -293,6 +293,24 @@ func (c *BotContext) handleC2C(data json.RawMessage) {
 		return
 	}
 
+	if cfg, cmd, args, ok := c.commandFor(StripMention(msg.Content)); ok {
+		ev := c.commandEventPrivate(msg, selfNum, data)
+		ev.Command, ev.Args = cmd, args
+		c.runCommand(cfg, ev, func() { c.emitC2C(msg, data) })
+		return
+	}
+
+	c.emitC2C(msg, data)
+}
+
+// emitC2C 按普通消息处理: 分配 id、写事件日志并广播给 OneBot 客户端
+func (c *BotContext) emitC2C(msg qqbot.C2CMessage, data json.RawMessage) {
+	selfNum, _ := c.self()
+	if selfNum == 0 {
+		c.logger.Warn("机器人未就绪, 丢弃单聊消息", "bot", c.botID)
+		return
+	}
+
 	openid := msg.Author.OpenID()
 	userNum, err := c.ids.Num(idmap.KindUser, openid)
 	if err != nil {
@@ -355,6 +373,27 @@ func (c *BotContext) handleGroup(data json.RawMessage, atEvent bool) {
 		return
 	}
 
+	selfNum, _ := c.self()
+	if selfNum == 0 {
+		c.logger.Warn("机器人未就绪, 丢弃群消息", "bot", c.botID)
+		return
+	}
+
+	// 群指令只在 @ 机器人时触发, 避免全量消息模式下抢答普通聊天
+	if atEvent || mentionsSelf(msg.Mentions, c.selfOpenIDStr()) {
+		if cfg, cmd, args, ok := c.commandFor(StripMention(msg.Content)); ok {
+			ev := c.commandEventGroup(msg, selfNum, data)
+			ev.Command, ev.Args = cmd, args
+			c.runCommand(cfg, ev, func() { c.emitGroup(msg, atEvent, data) })
+			return
+		}
+	}
+
+	c.emitGroup(msg, atEvent, data)
+}
+
+// emitGroup 按普通消息处理: 分配 id、写事件日志并广播给 OneBot 客户端
+func (c *BotContext) emitGroup(msg qqbot.GroupATMessage, atEvent bool, data json.RawMessage) {
 	selfNum, _ := c.self()
 	if selfNum == 0 {
 		c.logger.Warn("机器人未就绪, 丢弃群消息", "bot", c.botID)

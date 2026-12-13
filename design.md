@@ -184,7 +184,26 @@ MVP 只发送纯文本：
 | enabled | bool | 是否随服务启动 |
 | onebot_token | text | OneBot WS 鉴权，空则不校验 |
 | ws_status | text | 运行状态 |
+| webhook | url | 指令 webhook 地址，空则不启用 |
+| commands | json | 允许触发的指令名数组，如 `["ping","help"]` |
 | do_action | select | `stop` / `restart` |
+
+### 6.1.1 指令 webhook
+
+用于让外部服务直接响应固定指令，不经过 OneBot 客户端：
+
+1. 入站消息去掉 `@` 标记后形如 `/cmd args`，且 `cmd` 在 `commands` 数组里。
+2. 群聊只在 `@` 机器人（或 `GROUP_AT_MESSAGE_CREATE`）时匹配；私聊直接匹配。
+3. POST 到 `webhook`，请求体包含 `bot_id`、场景、OneBot `user_id` / `group_id`、
+   QQ 原始 `user_openid` / `group_openid`、`message_id`、`message`、`command`、`args`、
+   `sender` 与原始事件 `raw`。
+4. 返回 `200`：响应体按 OneBot 消息解析（段数组 / 单段 / CQ 码字符串 / 纯文本），
+   直接使用入站事件的 `msg_id` 做被动回复。**不写 `onebot_events`、不写 `onebot_outbox`，
+   也不广播给 OneBot 客户端**；只为回复消息登记 id 映射，避免它回流后被当成用户消息。
+5. 非 `200`、请求失败或回复发送失败：按普通消息写入 `onebot_events` 并广播，
+   同时用 error 级别写入 PocketBase `_logs`。
+
+指令匹配大小写敏感，`/pingx` 不会命中 `ping`。
 
 ### 6.2 `onebot_id_map`
 
