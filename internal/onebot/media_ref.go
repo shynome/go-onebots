@@ -136,7 +136,7 @@ func (c *BotContext) persistImage(ctx context.Context, file string) (string, err
 	if err != nil {
 		return "", err
 	}
-	if err := verifyMediaURL(ctx, m.URL); err != nil {
+	if err := store.Verify(ctx, m.ID); err != nil {
 		return "", err
 	}
 	return mediaRef(m.ID), nil
@@ -169,7 +169,7 @@ func (c *BotContext) persistMedia(ctx context.Context, kind, file string) (strin
 	if err != nil {
 		return "", err
 	}
-	if err := verifyMediaURL(ctx, m.URL); err != nil {
+	if err := store.Verify(ctx, m.ID); err != nil {
 		return "", err
 	}
 	return mediaRef(m.ID), nil

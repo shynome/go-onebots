@@ -16,6 +16,11 @@ import (
 // 预签名只在本地计算, 不会真的访问 S3
 func newTestApp(t *testing.T) core.App {
 	t.Helper()
+	return newTestAppWithEndpoint(t, "http://127.0.0.1:9000")
+}
+
+func newTestAppWithEndpoint(t *testing.T, endpoint string) core.App {
+	t.Helper()
 	app, err := tests.NewTestApp()
 	if err != nil {
 		t.Fatal(err)
@@ -24,7 +29,7 @@ func newTestApp(t *testing.T) core.App {
 
 	settings := app.Settings()
 	settings.S3.Enabled = true
-	settings.S3.Endpoint = "http://127.0.0.1:9000"
+	settings.S3.Endpoint = endpoint
 	settings.S3.Bucket = "bucket"
 	settings.S3.Region = "us-east-1"
 	settings.S3.AccessKey = "key"
@@ -89,6 +94,24 @@ func TestResolve(t *testing.T) {
 
 	if _, err := store.Resolve("nope"); err == nil {
 		t.Fatal("不存在的记录应返回错误")
+	}
+}
+
+func TestResolveUsesPublicEndpoint(t *testing.T) {
+	app := newTestAppWithEndpoint(t, "http://oss-cn-hangzhou-internal.aliyuncs.com")
+	botID := newBot(t, app)
+	insertMedia(t, app, botID, "m1", "image", "sha256:abc")
+
+	m, err := New(app).Resolve("m1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// 内网 endpoint 签出的链接 QQ 拉不到, 对外链接必须换成公网域名
+	if strings.Contains(m.URL, "-internal") {
+		t.Fatalf("对外链接应使用公网域名签名: %s", m.URL)
+	}
+	if !strings.Contains(m.URL, "oss-cn-hangzhou.aliyuncs.com") {
+		t.Fatalf("对外链接 host 不对: %s", m.URL)
 	}
 }
 

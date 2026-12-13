@@ -133,7 +133,7 @@ func (c *BotContext) resolveImageForMarkdown(ctx context.Context, file string) (
 	if err != nil {
 		return "", 0, 0, err
 	}
-	if err := verifyMediaURL(ctx, m.URL); err != nil {
+	if err := store.Verify(ctx, m.ID); err != nil {
 		return "", 0, 0, err
 	}
 	return m.URL, w, h, nil

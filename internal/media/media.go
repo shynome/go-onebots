@@ -4,6 +4,8 @@ package media
 import (
 	"context"
 	"fmt"
+	"io"
+	"net/http"
 	"time"
 
 	"github.com/pocketbase/dbx"
@@ -141,6 +143,56 @@ func (s *Store) toMedia(rec *core.Record) (Media, error) {
 	}, nil
 }
 
+// objectKey PocketBase 在 S3 中的对象 key 就是 {collectionId}/{recordId}/{filename}
+func objectKey(rec *core.Record) (string, error) {
+	name := rec.GetString("file")
+	if name == "" {
+		return "", fmt.Errorf("中转文件未保存成功")
+	}
+	return fmt.Sprintf("%s/%s/%s", rec.Collection().Id, rec.Id, name), nil
+}
+
+// Verify 确认中转媒体真的可下载, 否则 QQ 只会返回 40093007
+// 自检用内网 endpoint 签出的链接: 对外链接走公网域名, 服务器不一定能访问它
+func (s *Store) Verify(ctx context.Context, id string) error {
+	if s.s3 == nil {
+		return fmt.Errorf("未配置 S3, 无法校验中转媒体")
+	}
+	rec, err := s.app.FindRecordById(db.TableMedia, id)
+	if err != nil {
+		return fmt.Errorf("中转媒体不存在: %w", err)
+	}
+	key, err := objectKey(rec)
+	if err != nil {
+		return err
+	}
+	url, err := s.s3.PresignGetInternal(ctx, key, 5*time.Minute)
+	if err != nil {
+		return err
+	}
+
+	reqCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+
+	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, url, nil)
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Range", "bytes=0-0")
+
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return fmt.Errorf("媒体链接不可访问: %w", err)
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusPartialContent {
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, 300))
+		return fmt.Errorf("媒体链接返回 %d: %s", resp.StatusCode, body)
+	}
+	return nil
+}
+
 func (s *Store) saveMedia(botID, kind string, f *filesystem.File, extra map[string]any) (Media, error) {
 	if s.s3 == nil {
 		return Media{}, fmt.Errorf("未配置 S3, 不支持发送图片等中转媒体; 请改用公网可访问的 URL 或在 PocketBase 设置里配置 S3")
@@ -185,16 +237,13 @@ func (s *Store) touch(rec *core.Record) {
 }
 
 func (s *Store) recordURL(rec *core.Record) (string, error) {
-	name := rec.GetString("file")
-	if name == "" {
-		return "", fmt.Errorf("中转文件未保存成功")
-	}
-
-	// PB 在 S3 中的对象 key 就是 {collectionId}/{recordId}/{filename}
 	if s.s3 == nil {
 		return "", fmt.Errorf("未配置 S3, 无法生成中转媒体链接")
 	}
-	key := fmt.Sprintf("%s/%s/%s", rec.Collection().Id, rec.Id, name)
+	key, err := objectKey(rec)
+	if err != nil {
+		return "", err
+	}
 	u, err := s.s3.PresignGet(context.Background(), key, s.expiry)
 	if err != nil {
 		return "", fmt.Errorf("生成 S3 预签名失败: %w", err)

@@ -73,6 +73,12 @@
 `未配置 S3, 不支持发送图片等中转媒体`，提示改用公网可访问的 URL。
 公网 URL 直接透传，不受影响。
 
+S3 可以填**内网 endpoint**（如阿里云 `oss-cn-hangzhou-internal.aliyuncs.com`）：
+上传走内网更快也更省流量；生成给 QQ 的下载链接时会自动去掉域名里的 `-internal`，
+改用公网域名签名（预签名会把 host 一起签进去，不能用内网域名签）。
+自检用内网域名单独签一次，服务器访问不到公网域名也不影响发送。
+其它 provider 的 endpoint 原样使用，不做改写。
+
 媒体在**写入发送队列之前**就转存好，`onebot_outbox.segments` / `onebot_events.event`
 里只留 `media://<记录id>` 引用，不再保留 base64 副本；发送与查历史时按 id 现取新的
 预签名链接，所以文件在存储里只有 `onebot_media` 一份。同一个来源（公网 URL 或内容

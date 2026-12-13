@@ -621,19 +621,21 @@ func (c *BotContext) resolveMediaURL(ctx context.Context, m mediaItem) (string, 
 		if err != nil {
 			return "", err
 		}
-		saved, err := media.New(c.mgr.app).SaveBytes(c.botID, m.kind, "media"+extensionOf(data), data)
+		store := media.New(c.mgr.app)
+		saved, err := store.SaveBytes(c.botID, m.kind, "media"+extensionOf(data), data)
 		if err != nil {
 			return "", err
 		}
-		return saved.URL, verifyMediaURL(ctx, saved.URL)
+		return saved.URL, store.Verify(ctx, saved.ID)
 
 	default:
 		localPath := strings.TrimPrefix(file, "file://")
-		saved, err := media.New(c.mgr.app).SavePath(c.botID, m.kind, localPath)
+		store := media.New(c.mgr.app)
+		saved, err := store.SavePath(c.botID, m.kind, localPath)
 		if err != nil {
 			return "", fmt.Errorf("保存本地媒体失败(仅支持服务本机路径): %w", err)
 		}
-		return saved.URL, verifyMediaURL(ctx, saved.URL)
+		return saved.URL, store.Verify(ctx, saved.ID)
 	}
 }
 
@@ -698,11 +700,12 @@ func (c *BotContext) mirrorRemoteMedia(ctx context.Context, rawURL, kind string)
 	}
 
 	name := "media" + extensionOf(data)
-	saved, err := media.New(c.mgr.app).SaveBytes(c.botID, kind, name, data)
+	store := media.New(c.mgr.app)
+	saved, err := store.SaveBytes(c.botID, kind, name, data)
 	if err != nil {
 		return "", err
 	}
-	return saved.URL, verifyMediaURL(ctx, saved.URL)
+	return saved.URL, store.Verify(ctx, saved.ID)
 }
 
 // extensionOf 根据文件头推断扩展名, PocketBase 会用文件名后缀判断 MIME
@@ -716,30 +719,6 @@ func extensionOf(data []byte) string {
 		return exts[0]
 	}
 	return ".bin"
-}
-
-// verifyMediaURL 确认中转后的链接真的可下载, 否则 QQ 只会返回 40093007
-func verifyMediaURL(ctx context.Context, url string) error {
-	reqCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
-	defer cancel()
-
-	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, url, nil)
-	if err != nil {
-		return err
-	}
-	req.Header.Set("Range", "bytes=0-0")
-
-	resp, err := http.DefaultClient.Do(req)
-	if err != nil {
-		return fmt.Errorf("媒体链接不可访问: %w", err)
-	}
-	defer resp.Body.Close()
-
-	if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusPartialContent {
-		body, _ := io.ReadAll(io.LimitReader(resp.Body, 300))
-		return fmt.Errorf("媒体链接返回 %d: %s", resp.StatusCode, body)
-	}
-	return nil
 }
 
 // logSkipped 记录被忽略的消息段, 避免静默丢内容
